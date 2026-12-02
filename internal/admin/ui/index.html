@@ -735,7 +735,7 @@
                     <input type="radio" name="mig-export-mode" value="system" />
                     <div>
                       <strong>全量系统</strong>
-                      <small class="field-hint">包含全部知识、租户、成员、权限与客户端密钥；不含管理员登录密码。</small>
+                      <small class="field-hint">包含全部知识、租户、成员、权限、客户端密钥与 SafeKeep 备份网关配置；不含管理员登录密码。</small>
                     </div>
                   </label>
                 </div>
@@ -771,7 +771,7 @@
                   可选使用 AES-256-GCM 整包加密保护知识内容；留空则以明文 JSON 打包。
                 </small>
                 <small class="field-hint hidden" id="mig-export-passphrase-hint-system">
-                  建议设置口令（整包使用 AES-256-GCM 加密）。加密的迁移包会携带密钥明文，导入到签名密钥 <code>ENGRAM_CONTEXT_SIGN_KEY</code> 不同的服务后，仍能在控制台查看和复制客户端密钥；未加密的迁移包导入后，密钥仍可用于客户端鉴权，但不能再在控制台查看。
+                  建议设置口令（整包使用 AES-256-GCM 加密）。加密的迁移包会携带密钥与 SafeKeep 凭据明文，导入到签名密钥 <code>ENGRAM_CONTEXT_SIGN_KEY</code> 不同的服务后，仍能查看客户端密钥并保留可用的 SafeKeep 凭据；未加密的迁移包导入后，客户端密钥仍可用于鉴权但无法查看明文，不同签名密钥的实例需重新输入 SafeKeep API Key 与备份口令。
                 </small>
               </div>
               <div class="button-row operation-actions">

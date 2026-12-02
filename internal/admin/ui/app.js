@@ -3683,6 +3683,9 @@
     ];
     if (!isKnowledge) {
       statsParts.push(t`${c.principals || 0} 位成员`, t`${c.api_tokens || 0} 个密钥`);
+      if (c.safekeep_settings) {
+        statsParts.push(t("含 SafeKeep 配置"));
+      }
     }
 
     let detailsHtml = `<div class="mig-inspect-header">${typeBadge}${encBadge}<span class="meta-text">${escapeHtml(formatDate(info.exported_at))}</span></div>`;
@@ -3885,6 +3888,9 @@
         throw new Error(formatApiError(resp, data, `HTTP ${resp.status}`));
       }
       state.revealedTokens = {};
+      if (data.format !== "engram-knowledge-bundle") {
+        state.safekeepSettings = null;
+      }
       if ($("mig-import-result") && $("mig-import-result-box")) {
         const c = data.counts || {};
         if ($("mig-import-result-badge")) {
@@ -3893,7 +3899,9 @@
         if ($("mig-import-result-summary")) {
           $("mig-import-result-summary").textContent = data.format === "engram-knowledge-bundle"
             ? t`匹配租户 ${c.tenants_matched || 0} 个、新建 ${c.tenants_created || 0} 个；导入知识 ${c.memories_imported || 0} 条、跳过重复 ${c.memories_skipped || 0} 条、导入版本历史 ${c.revisions_imported || 0} 条。`
-            : t`已还原 ${c.tenants || 0} 个租户、${c.projects || 0} 个项目、${c.memories || 0} 条知识、${c.api_tokens || 0} 个密钥。`;
+            : c.safekeep_settings
+              ? t`已还原 ${c.tenants || 0} 个租户、${c.projects || 0} 个项目、${c.memories || 0} 条知识、${c.api_tokens || 0} 个密钥与 SafeKeep 配置。`
+              : t`已还原 ${c.tenants || 0} 个租户、${c.projects || 0} 个项目、${c.memories || 0} 条知识、${c.api_tokens || 0} 个密钥。`;
         }
         $("mig-import-result").classList.remove("hidden");
         $("mig-import-result-box").textContent = JSON.stringify(data, null, 2);

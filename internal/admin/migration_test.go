@@ -14,6 +14,7 @@ import (
 
 	"engram/internal/config"
 	"engram/internal/db"
+	"engram/internal/safekeep"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -292,6 +293,8 @@ func TestKnowledgeMigrationPostgreSQL(t *testing.T) {
 	srcMarker := uuid.New()
 	srcMem1, srcMem2 := uuid.New(), uuid.New()
 	autoCreatedName := "mig-auto-" + uuid.NewString()[:8]
+	var hadSystemActor bool
+	_ = database.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM principals WHERE identity_provider = 'system_webui' AND subject = 'admin')`).Scan(&hadSystemActor)
 
 	cleanupTenants := []uuid.UUID{srcT1, srcT2, targetMerged}
 	defer func() {
@@ -309,6 +312,9 @@ func TestKnowledgeMigrationPostgreSQL(t *testing.T) {
 			_, _ = database.Pool.Exec(ctx, `DELETE FROM tenants WHERE id = $1`, tid)
 		}
 		_, _ = database.Pool.Exec(ctx, `DELETE FROM principals WHERE id = ANY($1)`, []uuid.UUID{srcPrincipal, targetPrincipal})
+		if !hadSystemActor {
+			_, _ = database.Pool.Exec(ctx, `DELETE FROM principals WHERE identity_provider = 'system_webui' AND subject = 'admin'`)
+		}
 	}()
 
 	// Seed source tenants, principals, project, memories, and revisions.
@@ -478,5 +484,269 @@ func TestSnapshotProjectCreationPermission(t *testing.T) {
 	}
 	if legacy.CanCreateProject {
 		t.Fatal("legacy snapshot unexpectedly enables project creation")
+	}
+}
+
+func TestSnapshotArchive_SafekeepSettingsRoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	testedAt := now.Add(-15 * time.Minute)
+
+	// Legacy snapshot without safekeep_settings keeps count=0 and nil field.
+	legacyPayload := sampleSnapshotPayload()
+	legacyZip, legacyManifest, err := EncodeSnapshotArchive(legacyPayload, "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyManifest.Counts.SafekeepSettings != 0 {
+		t.Fatalf("expected safekeep_settings count 0, got %d", legacyManifest.Counts.SafekeepSettings)
+	}
+	_, legacyRestored, err := DecodeSnapshotArchive(legacyZip, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyRestored.SafekeepSettings != nil {
+		t.Fatalf("expected nil safekeep_settings for legacy payload, got %+v", legacyRestored.SafekeepSettings)
+	}
+
+	// Snapshot with SafeKeep settings preserves all fields and secrets inside encrypted archive.
+	payload := sampleSnapshotPayload()
+	payload.SafekeepSettings = &snapshotSafekeepSettings{
+		ID:                         "default",
+		BaseURL:                    "https://safekeep.example.com",
+		APIKeyCiphertext:           "v1:sealed-key",
+		APIKeyPrefix:               "sk_12345****cdef",
+		RawAPIKey:                  "sk_1234567890abcdef",
+		BackupPassphraseCiphertext: "v1:sealed-pass",
+		HasBackupPassphrase:        true,
+		RawBackupPassphrase:        "my-backup-pass",
+		DefaultMode:                "async",
+		DefaultPath:                "engram/prod",
+		DefaultTargets:             "s3-primary,b2-dr",
+		LastTestedAt:               &testedAt,
+		LastTestStatus:             "ok",
+		UpdatedAt:                  now,
+	}
+
+	encZip, encManifest, err := EncodeSnapshotArchive(payload, "archive-passphrase", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if encManifest.Counts.SafekeepSettings != 1 {
+		t.Fatalf("expected safekeep_settings count 1, got %d", encManifest.Counts.SafekeepSettings)
+	}
+	gotManifest, gotPayload, err := DecodeSnapshotArchive(encZip, "archive-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotManifest.Counts.SafekeepSettings != 1 || gotPayload.SafekeepSettings == nil {
+		t.Fatalf("missing safekeep_settings after decode: manifest=%+v payload=%+v", gotManifest.Counts, gotPayload.SafekeepSettings)
+	}
+	sk := gotPayload.SafekeepSettings
+	if sk.BaseURL != "https://safekeep.example.com" ||
+		sk.RawAPIKey != "sk_1234567890abcdef" ||
+		sk.RawBackupPassphrase != "my-backup-pass" ||
+		sk.DefaultMode != "async" ||
+		sk.DefaultPath != "engram/prod" ||
+		sk.DefaultTargets != "s3-primary,b2-dr" ||
+		sk.LastTestStatus != "ok" ||
+		sk.LastTestedAt == nil || !sk.LastTestedAt.Equal(testedAt) {
+		t.Fatalf("unexpected decoded safekeep_settings: %+v", sk)
+	}
+}
+
+func TestSystemMigrationSafekeepPostgreSQL(t *testing.T) {
+	dsn := os.Getenv("ENGRAM_ADMIN_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ENGRAM_ADMIN_TEST_DSN is required for the admin PostgreSQL safekeep migration test")
+	}
+	ctx := context.Background()
+	cfg := config.Default()
+	cfg.Database.DSN = dsn
+	cfg.Database.AutoMigrate = true
+	database, err := db.Open(ctx, cfg.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	authSrc := NewAuthManager(database.Pool, "source-signing-key-at-least-32-bytes", time.Hour, false)
+	skSrc := safekeep.NewService(database.Pool, authSrc, zerolog.Nop())
+	hSrc := NewHandler(database.Pool, authSrc, nil, nil, zerolog.Nop())
+	hSrc.SetSafekeepService(skSrc)
+
+	authDst := NewAuthManager(database.Pool, "target-signing-key-different-32-bytes", time.Hour, false)
+	skDst := safekeep.NewService(database.Pool, authDst, zerolog.Nop())
+	hDst := NewHandler(database.Pool, authDst, nil, nil, zerolog.Nop())
+	hDst.SetSafekeepService(skDst)
+
+	if preExisting, checkErr := hSrc.targetHasBusinessData(ctx); checkErr != nil {
+		t.Fatal(checkErr)
+	} else if preExisting {
+		t.Skip("skipping destructive full-system migration test against non-empty database")
+	}
+
+	t.Cleanup(func() {
+		_, _ = database.Pool.Exec(ctx, `TRUNCATE TABLE idempotency_requests, memory_events, memory_revisions, memories, project_repositories, project_members, projects, api_tokens, tenant_members, principals, tenants RESTART IDENTITY CASCADE`)
+		_, _ = database.Pool.Exec(ctx, `DELETE FROM safekeep_settings`)
+		_, _ = database.Pool.Exec(ctx, `DELETE FROM audit_logs WHERE action LIKE 'migration.%'`)
+	})
+
+	// 1. Seed SafeKeep settings on source instance (plus empty business tables).
+	baseURL := "https://safekeep.example.org:8333"
+	apiKey := "sk_prod_migration_secret_key"
+	passphrase := "safekeep-backup-pass"
+	mode := "async"
+	remotePath := "engram/cluster-a"
+	targets := "s3-east,minio-dr"
+	if _, err := skSrc.UpdateSettings(ctx, safekeep.UpdateSettingsRequest{
+		BaseURL:          &baseURL,
+		APIKey:           &apiKey,
+		BackupPassphrase: &passphrase,
+		DefaultMode:      &mode,
+		DefaultPath:      &remotePath,
+		DefaultTargets:   &targets,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	testedAt := time.Date(2026, 12, 2, 9, 30, 0, 0, time.UTC)
+	if _, err := database.Pool.Exec(ctx, `
+		UPDATE safekeep_settings
+		SET last_tested_at = $1, last_test_status = 'ok', last_test_error = ''
+		WHERE id = 'default'
+	`, testedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only safekeep_settings exists: targetHasBusinessData must still report false.
+	hasBiz, err := hSrc.targetHasBusinessData(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasBiz {
+		t.Fatal("targetHasBusinessData should be false when only safekeep_settings has a row")
+	}
+
+	// 2. Unencrypted export must NOT leak SafeKeep plaintext secrets inside payload.json.
+	plainReqBody, _ := json.Marshal(map[string]any{"mode": "system", "passphrase": ""})
+	plainRec := httptest.NewRecorder()
+	hSrc.handleMigrationExport(plainRec, httptest.NewRequest(http.MethodPost, "/api/admin/migration/export", bytes.NewReader(plainReqBody)))
+	if plainRec.Code != http.StatusOK {
+		t.Fatalf("unencrypted system export status=%d body=%s", plainRec.Code, plainRec.Body.String())
+	}
+	if bytes.Contains(plainRec.Body.Bytes(), []byte(apiKey)) || bytes.Contains(plainRec.Body.Bytes(), []byte(passphrase)) {
+		t.Fatal("unencrypted migration archive must not contain plaintext SafeKeep secrets")
+	}
+	_, plainDecoded, err := DecodeSnapshotArchive(plainRec.Body.Bytes(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plainDecoded.SafekeepSettings == nil || plainDecoded.SafekeepSettings.RawAPIKey != "" || plainDecoded.SafekeepSettings.RawBackupPassphrase != "" {
+		t.Fatalf("expected safekeep_settings without raw secrets in unencrypted snapshot, got %+v", plainDecoded.SafekeepSettings)
+	}
+
+	// 3. Encrypted export from source, inspect & import onto target with a DIFFERENT signing key.
+	archivePass := "archive-secret-pass"
+	encReqBody, _ := json.Marshal(map[string]any{"mode": "system", "passphrase": archivePass})
+	encRec := httptest.NewRecorder()
+	hSrc.handleMigrationExport(encRec, httptest.NewRequest(http.MethodPost, "/api/admin/migration/export", bytes.NewReader(encReqBody)))
+	if encRec.Code != http.StatusOK {
+		t.Fatalf("encrypted system export status=%d body=%s", encRec.Code, encRec.Body.String())
+	}
+	encZip := encRec.Body.Bytes()
+
+	// Wipe safekeep_settings before importing into target instance.
+	if _, err := database.Pool.Exec(ctx, `DELETE FROM safekeep_settings`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inspect encrypted archive reports safekeep_settings = 1.
+	var inspBuf bytes.Buffer
+	inspMW := multipart.NewWriter(&inspBuf)
+	inspPart, _ := inspMW.CreateFormFile("file", "snapshot.zip")
+	_, _ = inspPart.Write(encZip)
+	_ = inspMW.WriteField("passphrase", archivePass)
+	_ = inspMW.Close()
+	inspReq := httptest.NewRequest(http.MethodPost, "/api/admin/migration/inspect", &inspBuf)
+	inspReq.Header.Set("Content-Type", inspMW.FormDataContentType())
+	inspRec := httptest.NewRecorder()
+	hDst.handleMigrationInspect(inspRec, inspReq)
+	if inspRec.Code != http.StatusOK {
+		t.Fatalf("inspect status=%d body=%s", inspRec.Code, inspRec.Body.String())
+	}
+	var inspOut struct {
+		Counts SnapshotCounts `json:"counts"`
+	}
+	if err := json.Unmarshal(inspRec.Body.Bytes(), &inspOut); err != nil {
+		t.Fatal(err)
+	}
+	if inspOut.Counts.SafekeepSettings != 1 {
+		t.Fatalf("expected inspect safekeep_settings=1, got %+v", inspOut.Counts)
+	}
+
+	// Import into target handler (different ENGRAM_CONTEXT_SIGN_KEY).
+	var impBuf bytes.Buffer
+	impMW := multipart.NewWriter(&impBuf)
+	impPart, _ := impMW.CreateFormFile("file", "snapshot.zip")
+	_, _ = impPart.Write(encZip)
+	_ = impMW.WriteField("passphrase", archivePass)
+	_ = impMW.WriteField("confirm_replace", "true")
+	_ = impMW.Close()
+	impReq := httptest.NewRequest(http.MethodPost, "/api/admin/migration/import", &impBuf)
+	impReq.Header.Set("Content-Type", impMW.FormDataContentType())
+	impRec := httptest.NewRecorder()
+	hDst.handleMigrationImport(impRec, impReq)
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("import status=%d body=%s", impRec.Code, impRec.Body.String())
+	}
+	var impOut struct {
+		Counts SnapshotCounts `json:"counts"`
+	}
+	if err := json.Unmarshal(impRec.Body.Bytes(), &impOut); err != nil {
+		t.Fatal(err)
+	}
+	if impOut.Counts.SafekeepSettings != 1 {
+		t.Fatalf("expected import safekeep_settings=1, got %+v", impOut.Counts)
+	}
+
+	// Verify restored SafeKeep view and credentials decrypted under target's signing key.
+	view, err := skDst.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.BaseURL != baseURL || !view.HasAPIKey || !view.HasBackupPassphrase ||
+		view.DefaultMode != mode || view.DefaultPath != remotePath || view.DefaultTargets != targets ||
+		view.LastTestStatus != "ok" || view.LastTestedAt == nil || !view.LastTestedAt.Equal(testedAt) {
+		t.Fatalf("unexpected restored SafeKeep view: %+v", view)
+	}
+	gotKey, err := skDst.RevealSecret(ctx, "api_key")
+	if err != nil || gotKey != apiKey {
+		t.Fatalf("expected resealed api_key %q, got %q err=%v", apiKey, gotKey, err)
+	}
+	gotPass, err := skDst.BackupPassphrase(ctx)
+	if err != nil || gotPass != passphrase {
+		t.Fatalf("expected resealed backup_passphrase %q, got %q err=%v", passphrase, gotPass, err)
+	}
+
+	// 4. Importing a legacy snapshot without safekeep_settings preserves existing target SafeKeep settings.
+	legacyZip, _, err := EncodeSnapshotArchive(sampleSnapshotPayload(), "", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legBuf bytes.Buffer
+	legMW := multipart.NewWriter(&legBuf)
+	legPart, _ := legMW.CreateFormFile("file", "legacy.zip")
+	_, _ = legPart.Write(legacyZip)
+	_ = legMW.WriteField("confirm_replace", "true")
+	_ = legMW.Close()
+	legReq := httptest.NewRequest(http.MethodPost, "/api/admin/migration/import", &legBuf)
+	legReq.Header.Set("Content-Type", legMW.FormDataContentType())
+	legRec := httptest.NewRecorder()
+	hDst.handleMigrationImport(legRec, legReq)
+	if legRec.Code != http.StatusOK {
+		t.Fatalf("legacy import status=%d body=%s", legRec.Code, legRec.Body.String())
+	}
+	preservedKey, err := skDst.RevealSecret(ctx, "api_key")
+	if err != nil || preservedKey != apiKey {
+		t.Fatalf("legacy import without safekeep_settings should preserve existing config, got key=%q err=%v", preservedKey, err)
 	}
 }

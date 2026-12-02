@@ -22,6 +22,7 @@ import (
 	"engram/internal/apperror"
 	"engram/internal/audit"
 	"engram/internal/project"
+	"engram/internal/safekeep"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -62,6 +63,7 @@ type SnapshotCounts struct {
 	Memories            int `json:"memories"`
 	MemoryRevisions     int `json:"memory_revisions"`
 	MemoryEvents        int `json:"memory_events,omitempty"`
+	SafekeepSettings    int `json:"safekeep_settings,omitempty"`
 	TokensResealed      int `json:"tokens_resealed,omitempty"`
 	TenantsCreated      int `json:"tenants_created,omitempty"`
 	TenantsMatched      int `json:"tenants_matched,omitempty"`
@@ -84,6 +86,7 @@ type SnapshotPayload struct {
 	Memories            []snapshotMemory            `json:"memories"`
 	MemoryRevisions     []snapshotMemoryRevision    `json:"memory_revisions"`
 	MemoryEvents        []snapshotMemoryEvent       `json:"memory_events"`
+	SafekeepSettings    *snapshotSafekeepSettings   `json:"safekeep_settings,omitempty"`
 }
 
 type snapshotTenant struct {
@@ -197,6 +200,24 @@ type snapshotMemoryEvent struct {
 	MemoryVersion int64      `json:"memory_version"`
 	ActorID       uuid.UUID  `json:"actor_id"`
 	CreatedAt     time.Time  `json:"created_at"`
+}
+
+type snapshotSafekeepSettings struct {
+	ID                         string     `json:"id"`
+	BaseURL                    string     `json:"base_url"`
+	APIKeyCiphertext           string     `json:"api_key_ciphertext,omitempty"`
+	APIKeyPrefix               string     `json:"api_key_prefix,omitempty"`
+	RawAPIKey                  string     `json:"raw_api_key,omitempty"`
+	BackupPassphraseCiphertext string     `json:"backup_passphrase_ciphertext,omitempty"`
+	HasBackupPassphrase        bool       `json:"has_backup_passphrase"`
+	RawBackupPassphrase        string     `json:"raw_backup_passphrase,omitempty"`
+	DefaultMode                string     `json:"default_mode"`
+	DefaultPath                string     `json:"default_path"`
+	DefaultTargets             string     `json:"default_targets"`
+	LastTestedAt               *time.Time `json:"last_tested_at,omitempty"`
+	LastTestStatus             string     `json:"last_test_status,omitempty"`
+	LastTestError              string     `json:"last_test_error,omitempty"`
+	UpdatedAt                  time.Time  `json:"updated_at"`
 }
 
 // KnowledgeBundlePayload contains portable knowledge data (tenants, projects, remotes, memories, revisions)
@@ -496,6 +517,7 @@ func (h *Handler) handleMigrationImport(w http.ResponseWriter, r *http.Request) 
 			Int("tenants", counts.Tenants).
 			Int("projects", counts.Projects).
 			Int("memories", counts.Memories).
+			Int("safekeep_settings", counts.SafekeepSettings).
 			Int("tokens_resealed", counts.TokensResealed).
 			Bool("encrypted", decoded.Manifest.Encrypted).
 			Msg("imported full system migration snapshot")
@@ -504,12 +526,13 @@ func (h *Handler) handleMigrationImport(w http.ResponseWriter, r *http.Request) 
 			Action:       "migration.import",
 			ResourceType: "migration",
 			Details: map[string]any{
-				"format":          decoded.Manifest.Format,
-				"encrypted":       decoded.Manifest.Encrypted,
-				"tenants":         counts.Tenants,
-				"projects":        counts.Projects,
-				"memories":        counts.Memories,
-				"tokens_resealed": counts.TokensResealed,
+				"format":            decoded.Manifest.Format,
+				"encrypted":         decoded.Manifest.Encrypted,
+				"tenants":           counts.Tenants,
+				"projects":          counts.Projects,
+				"memories":          counts.Memories,
+				"safekeep_settings": counts.SafekeepSettings,
+				"tokens_resealed":   counts.TokensResealed,
 			},
 		})
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -710,7 +733,7 @@ func (h *Handler) exportSnapshotPayload(ctx context.Context, includeRawTokens bo
 			rows.Close()
 			return p, apperror.Wrap(apperror.CodeInternalError, "scan api_token", err)
 		}
-		if includeRawTokens && row.TokenCiphertext != "" {
+		if includeRawTokens && row.TokenCiphertext != "" && h.authMgr != nil {
 			if raw, err := h.authMgr.UnsealToken(row.TokenCiphertext); err == nil {
 				row.RawToken = raw
 			}
@@ -779,6 +802,13 @@ func (h *Handler) exportSnapshotPayload(ctx context.Context, includeRawTokens bo
 		p.MemoryEvents = append(p.MemoryEvents, row)
 	}
 	rows.Close()
+
+	// 11. safekeep_settings (optional single-row backup gateway configuration)
+	skSettings, err := exportSafekeepSettingsTx(ctx, tx, h.authMgr, includeRawTokens)
+	if err != nil {
+		return p, err
+	}
+	p.SafekeepSettings = skSettings
 
 	if err := tx.Commit(ctx); err != nil {
 		return p, apperror.Wrap(apperror.CodeInternalError, "commit snapshot export tx", err)
@@ -894,6 +924,9 @@ func (h *Handler) importSnapshotPayload(ctx context.Context, p SnapshotPayload, 
 	for _, tk := range p.APITokens {
 		ciphertext := tk.TokenCiphertext
 		if tk.RawToken != "" {
+			if h.authMgr == nil {
+				return counts, apperror.New(apperror.CodeInternalError, "auth manager not initialized")
+			}
 			sealed, err := h.authMgr.SealToken(tk.RawToken)
 			if err != nil {
 				return counts, apperror.Wrap(apperror.CodeInternalError, "reseal api token", err)
@@ -983,10 +1016,129 @@ func (h *Handler) importSnapshotPayload(ctx context.Context, p SnapshotPayload, 
 		return counts, apperror.Wrap(apperror.CodeInternalError, "reset serial sequences", err)
 	}
 
+	skCount, err := importSafekeepSettingsTx(ctx, tx, h.authMgr, p.SafekeepSettings)
+	if err != nil {
+		return counts, err
+	}
+	counts.SafekeepSettings = skCount
+
 	if err := tx.Commit(ctx); err != nil {
 		return counts, apperror.Wrap(apperror.CodeInternalError, "commit snapshot import tx", err)
 	}
 	return counts, nil
+}
+
+func exportSafekeepSettingsTx(ctx context.Context, tx pgx.Tx, authMgr *AuthManager, includeSecrets bool) (*snapshotSafekeepSettings, error) {
+	var sk snapshotSafekeepSettings
+	err := tx.QueryRow(ctx, `
+		SELECT id, base_url, api_key_ciphertext, api_key_prefix,
+		       backup_passphrase_ciphertext, has_backup_passphrase,
+		       default_mode, default_path, default_targets,
+		       last_tested_at, last_test_status, last_test_error, updated_at
+		FROM safekeep_settings
+		ORDER BY (id = 'default') DESC, id ASC
+		LIMIT 1
+	`).Scan(
+		&sk.ID, &sk.BaseURL, &sk.APIKeyCiphertext, &sk.APIKeyPrefix,
+		&sk.BackupPassphraseCiphertext, &sk.HasBackupPassphrase,
+		&sk.DefaultMode, &sk.DefaultPath, &sk.DefaultTargets,
+		&sk.LastTestedAt, &sk.LastTestStatus, &sk.LastTestError, &sk.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, apperror.Wrap(apperror.CodeInternalError, "export safekeep_settings", err)
+	}
+	if includeSecrets && authMgr != nil {
+		if sk.APIKeyCiphertext != "" {
+			if raw, uErr := authMgr.UnsealToken(sk.APIKeyCiphertext); uErr == nil {
+				sk.RawAPIKey = raw
+			}
+		}
+		if sk.BackupPassphraseCiphertext != "" {
+			if raw, uErr := authMgr.UnsealToken(sk.BackupPassphraseCiphertext); uErr == nil {
+				sk.RawBackupPassphrase = raw
+			}
+		}
+	}
+	return &sk, nil
+}
+
+func importSafekeepSettingsTx(ctx context.Context, tx pgx.Tx, authMgr *AuthManager, sk *snapshotSafekeepSettings) (int, error) {
+	if sk == nil {
+		return 0, nil
+	}
+	id := strings.TrimSpace(sk.ID)
+	if id == "" {
+		id = "default"
+	}
+	baseURL, err := safekeep.ValidateBaseURL(sk.BaseURL)
+	if err != nil {
+		return 0, err
+	}
+	defaultMode := strings.ToLower(strings.TrimSpace(sk.DefaultMode))
+	if defaultMode == "" {
+		defaultMode = "sync"
+	}
+	if defaultMode != "sync" && defaultMode != "async" {
+		return 0, apperror.New(apperror.CodeInvalidArgument, "invalid safekeep default_mode")
+	}
+	defaultPath := strings.Trim(strings.TrimSpace(sk.DefaultPath), "/")
+	defaultTargets := strings.TrimSpace(sk.DefaultTargets)
+
+	apiKeyCipher := sk.APIKeyCiphertext
+	apiKeyPrefix := sk.APIKeyPrefix
+	if rawKey := strings.TrimSpace(sk.RawAPIKey); rawKey != "" {
+		if authMgr == nil {
+			return 0, apperror.New(apperror.CodeInternalError, "auth manager not initialized")
+		}
+		sealed, sErr := authMgr.SealToken(rawKey)
+		if sErr != nil {
+			return 0, apperror.Wrap(apperror.CodeInternalError, "reseal safekeep api key", sErr)
+		}
+		apiKeyCipher = sealed
+		if apiKeyPrefix == "" {
+			apiKeyPrefix = safekeep.MaskKey(rawKey)
+		}
+	}
+
+	passCipher := sk.BackupPassphraseCiphertext
+	hasPass := sk.HasBackupPassphrase && passCipher != ""
+	if sk.RawBackupPassphrase != "" {
+		if authMgr == nil {
+			return 0, apperror.New(apperror.CodeInternalError, "auth manager not initialized")
+		}
+		sealed, sErr := authMgr.SealToken(sk.RawBackupPassphrase)
+		if sErr != nil {
+			return 0, apperror.Wrap(apperror.CodeInternalError, "reseal safekeep backup passphrase", sErr)
+		}
+		passCipher = sealed
+		hasPass = true
+	}
+
+	updatedAt := sk.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM safekeep_settings`); err != nil {
+		return 0, apperror.Wrap(apperror.CodeInternalError, "clear safekeep_settings", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO safekeep_settings (
+			id, base_url, api_key_ciphertext, api_key_prefix,
+			backup_passphrase_ciphertext, has_backup_passphrase,
+			default_mode, default_path, default_targets,
+			last_tested_at, last_test_status, last_test_error, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	`, id, baseURL, apiKeyCipher, apiKeyPrefix,
+		passCipher, hasPass,
+		defaultMode, defaultPath, defaultTargets,
+		sk.LastTestedAt, sk.LastTestStatus, sk.LastTestError, updatedAt); err != nil {
+		return 0, apperror.Wrap(apperror.CodeInvalidArgument, "restore safekeep_settings", err)
+	}
+	return 1, nil
 }
 
 // exportKnowledgeBundlePayload exports portable knowledge while retaining self-reported Agent attribution.
@@ -1660,6 +1812,10 @@ func rewriteRevisionSnapshot(raw json.RawMessage, memID, tenantID uuid.UUID, pro
 // EncodeSnapshotArchive packages SnapshotPayload and its manifest into a ZIP archive.
 // When passphrase is non-empty, payload JSON is encrypted with scrypt + AES-256-GCM.
 func EncodeSnapshotArchive(payload SnapshotPayload, passphrase string, exportedAt time.Time) ([]byte, SnapshotManifest, error) {
+	safekeepCount := 0
+	if payload.SafekeepSettings != nil {
+		safekeepCount = 1
+	}
 	counts := SnapshotCounts{
 		Tenants:             len(payload.Tenants),
 		Principals:          len(payload.Principals),
@@ -1671,6 +1827,7 @@ func EncodeSnapshotArchive(payload SnapshotPayload, passphrase string, exportedA
 		Memories:            len(payload.Memories),
 		MemoryRevisions:     len(payload.MemoryRevisions),
 		MemoryEvents:        len(payload.MemoryEvents),
+		SafekeepSettings:    safekeepCount,
 	}
 	return encodeArchive(SnapshotFormat, SnapshotVersion, counts, payload, passphrase, exportedAt)
 }

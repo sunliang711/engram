@@ -72,7 +72,7 @@ func (s *Service) SeedDefaults(ctx context.Context, cfg config.SafekeepConfig) e
 			return fmt.Errorf("seal initial safekeep api key: %w", err)
 		}
 		apiKeyCipher = sealed
-		apiKeyPrefix = maskKey(rawKey)
+		apiKeyPrefix = MaskKey(rawKey)
 	}
 
 	_, err = s.pool.Exec(ctx, `
@@ -179,7 +179,7 @@ func (s *Service) UpdateSettings(ctx context.Context, req UpdateSettingsRequest)
 			return nil, apperror.Wrap(apperror.CodeInternalError, "seal safekeep api key", err)
 		}
 		st.apiKeyCipher = sealed
-		st.apiKeyPrefix = maskKey(rawKey)
+		st.apiKeyPrefix = MaskKey(rawKey)
 	}
 	if req.ClearBackupPassphrase {
 		st.passphraseCipher = ""
@@ -369,7 +369,8 @@ func normalizeUploadMode(raw string) string {
 	return "sync"
 }
 
-func maskKey(raw string) string {
+// MaskKey returns a display-safe masked preview of a SafeKeep API key.
+func MaskKey(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""

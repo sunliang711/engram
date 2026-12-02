@@ -37,8 +37,8 @@ func TestValidateBaseURLAndMaskKey(t *testing.T) {
 			t.Fatalf("expected error for %q", bad)
 		}
 	}
-	if got := maskKey("sk_1234567890abcdef"); got != "sk_12345****cdef" {
-		t.Fatalf("maskKey = %q", got)
+	if got := MaskKey("sk_1234567890abcdef"); got != "sk_12345****cdef" {
+		t.Fatalf("MaskKey = %q", got)
 	}
 }
 
