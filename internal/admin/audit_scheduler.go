@@ -328,7 +328,13 @@ func (h *Handler) handleSchedulerPreview(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "invalid json body"))
 		return
 	}
-	times, err := scheduler.PreviewSchedule(req, time.Now().UTC())
+	var times []time.Time
+	var err error
+	if h.scheduler != nil {
+		times, err = h.scheduler.PreviewSchedule(r.Context(), req, time.Now().UTC())
+	} else {
+		times, err = scheduler.PreviewSchedule(req, time.Now().UTC())
+	}
 	if err != nil {
 		writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, err.Error()))
 		return

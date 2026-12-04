@@ -23,7 +23,7 @@ function settingsHarness({ stored = '50', blocked = false, search = '?lang=en' }
     }
     return nodes.get(id);
   };
-  const buttons = ['backup', 'memory', 'appearance', 'security'].map(name => {
+  const buttons = ['backup', 'memory', 'scheduler', 'appearance', 'security'].map(name => {
     const button = $('settings-tab-' + name);
     button.dataset.settingsTab = name;
     return button;
@@ -50,22 +50,26 @@ test('settings tabs preserve language and drafts while keeping URL and accessibl
   assert.equal(h.location.search, '?lang=en&section=memory');
   assert.equal(h.$('settings-panel-memory').classList.contains('hidden'), false);
   assert.equal(h.buttons[1].attributes['aria-selected'], 'true');
+  h.context.setSettingsTab('scheduler');
+  assert.equal(h.location.search, '?lang=en&section=scheduler');
+  assert.equal(h.$('settings-panel-scheduler').classList.contains('hidden'), false);
+  assert.equal(h.buttons[2].attributes['aria-selected'], 'true');
   h.context.setSettingsTab('appearance');
   assert.equal(h.location.search, '?lang=en&section=appearance');
   assert.equal(h.context.parseRouteFromLocation().queryParams.get('section'), 'appearance');
   assert.equal(h.$('settings-panel-backup').classList.contains('hidden'), true);
   assert.equal(h.$('settings-panel-appearance').classList.contains('hidden'), false);
-  assert.equal(h.buttons[2].attributes['aria-selected'], 'true');
-  assert.equal(h.buttons[2].tabIndex, 0);
+  assert.equal(h.buttons[3].attributes['aria-selected'], 'true');
+  assert.equal(h.buttons[3].tabIndex, 0);
   assert.equal(h.buttons[0].tabIndex, -1);
   assert.equal(h.$('sk-base-url').value, 'https://unsaved.example.com');
   assert.deepEqual(h.resets, ['sk-api-key', 'sk-backup-passphrase']);
   h.context.setSettingsTab('invalid');
   assert.equal(h.state.settingsTab, 'backup');
   assert.equal(h.location.search, '?lang=en');
-  // Deep-link section=memory must be accepted by the same route-allowed tab list as setSettingsTab.
+  // Deep-link section=scheduler must be accepted by the same route-allowed tab list as setSettingsTab.
   const restoreSnippet = source.slice(source.indexOf('    if (tab === "tab-settings") state.settingsTab ='), source.indexOf('    switchMainTab(', source.indexOf('    if (tab === "tab-settings") state.settingsTab =')));
-  assert.match(restoreSnippet, /\["memory", "appearance", "security"\]/);
+  assert.match(restoreSnippet, /\["memory", "scheduler", "appearance", "security"\]/);
 });
 
 test('keyboard tab navigation wraps and supports Home and End', () => {
@@ -73,12 +77,12 @@ test('keyboard tab navigation wraps and supports Home and End', () => {
   const press = (index, key) => h.buttons[index].events.keydown({ key, preventDefault() {} });
   press(0, 'ArrowLeft');
   assert.equal(h.state.settingsTab, 'security');
-  assert.equal(h.document.activeElement, h.buttons[3]);
-  press(3, 'ArrowRight');
+  assert.equal(h.document.activeElement, h.buttons[4]);
+  press(4, 'ArrowRight');
   assert.equal(h.state.settingsTab, 'backup');
   press(0, 'End');
   assert.equal(h.state.settingsTab, 'security');
-  press(3, 'Home');
+  press(4, 'Home');
   assert.equal(h.state.settingsTab, 'backup');
 });
 
@@ -187,4 +191,82 @@ test('memory index settings validate bounds, track dirty state, reset to default
   assert.equal($('mi-project-recent-limit').value, 50);
   assert.equal($('mi-summary-max-runes').value, 100);
   assert.equal($('btn-mi-save').disabled, false);
+});
+
+test('scheduler timezone settings support UTC and Asia/Singapore, track dirty state, reset, and refresh tasks', async () => {
+  const nodes = new Map(), requests = [], notices = [];
+  let taskReloads = 0;
+  const node = (id) => {
+    const classes = new Set();
+    return {
+      id, value: '', textContent: '', className: '', disabled: false, events: {},
+      classList: { toggle(n, v) { if (v) classes.add(n); else classes.delete(n); } },
+      addEventListener(n, fn) { this.events[n] = fn; },
+      querySelector: () => $('btn-sched-settings-save'),
+      contains: () => false,
+      dataset: {},
+      setAttribute(n, v) { this[n] = v; },
+      removeAttribute(n) { delete this[n]; },
+    };
+  };
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, node(id));
+    return nodes.get(id);
+  };
+  const state = { schedulerSettings: null };
+  let serverState = { timezone: 'Asia/Singapore' };
+  const context = vm.createContext({
+    $, state, document: { activeElement: null },
+    t: (parts, ...vals) => typeof parts === 'string' ? parts : parts.reduce((r, p, i) => r + p + (vals[i] ?? ''), ''),
+    formatDate: v => v,
+    showToast: m => notices.push(m),
+    clearFormErrors() {}, showFormError: (_, err) => notices.push(err.message),
+    loadSchedulerTasks: async () => { taskReloads++; },
+    api: async (url, opts) => {
+      const parsedBody = opts?.body ? JSON.parse(opts.body) : null;
+      requests.push({ url, method: opts?.method || 'GET', body: parsedBody });
+      if (opts?.method === 'PUT') {
+        serverState = { ...parsedBody, updated_at: '2026-12-04T09:00:00Z' };
+      }
+      return serverState;
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('  function onSubmit('), source.indexOf('  // Keep wide tables')), context);
+  vm.runInContext(source.slice(source.indexOf('  const DEFAULT_SCHEDULER_SETTINGS ='), source.indexOf('  if ($("btn-mig-export-safekeep"))')), context);
+
+  await context.loadSchedulerSettings();
+  assert.equal($('sched-settings-timezone').value, 'Asia/Singapore');
+  assert.equal($('btn-sched-settings-save').disabled, true);
+  assert.equal($('sched-settings-badge').textContent, '默认配置');
+  assert.equal(context.canSaveSchedulerSettings(), false);
+
+  // Unsupported timezone cannot save.
+  $('sched-settings-timezone').value = 'America/New_York';
+  assert.equal(context.canSaveSchedulerSettings(), false);
+
+  // Selecting UTC enables save and submits PUT payload, then reloads tasks.
+  $('sched-settings-timezone').value = 'UTC';
+  assert.equal(context.canSaveSchedulerSettings(), true);
+  $('scheduler-settings-form').events.change();
+  assert.equal($('btn-sched-settings-save').disabled, false);
+
+  await $('scheduler-settings-form').events.submit({ preventDefault() {} });
+  assert.equal(requests.at(-1).url, '/api/admin/settings/scheduler');
+  assert.equal(requests.at(-1).method, 'PUT');
+  assert.deepEqual(requests.at(-1).body, { timezone: 'UTC' });
+  assert.equal($('sched-settings-badge').textContent, '已自定义');
+  assert.equal($('btn-sched-settings-save').disabled, true);
+  assert.equal(taskReloads, 1);
+
+  // Background refresh must not clobber an unsaved draft.
+  $('sched-settings-timezone').value = 'Asia/Singapore';
+  serverState = { timezone: 'UTC', updated_at: '2026-12-04T09:05:00Z' };
+  await context.loadSchedulerSettings();
+  assert.equal($('sched-settings-timezone').value, 'Asia/Singapore');
+
+  // Reset restores Asia/Singapore default and enables save when saved state is UTC.
+  $('sched-settings-timezone').value = 'UTC';
+  $('btn-sched-settings-reset').events.click();
+  assert.equal($('sched-settings-timezone').value, 'Asia/Singapore');
+  assert.equal($('btn-sched-settings-save').disabled, false);
 });

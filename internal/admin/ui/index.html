@@ -1045,13 +1045,14 @@
           <div>
             <p class="eyebrow">外部集成与系统设置</p>
             <h1>系统设置</h1>
-            <p class="desc">管理记忆索引、备份存储、界面偏好与管理员账号安全。</p>
+            <p class="desc">管理定时任务、记忆索引、备份存储、界面偏好与管理员账号安全。</p>
           </div>
         </div>
 
         <div class="settings-tabs" role="tablist" aria-label="设置分类">
           <button type="button" id="settings-tab-backup" role="tab" aria-selected="true" aria-controls="settings-panel-backup" data-settings-tab="backup">备份与存储</button>
           <button type="button" id="settings-tab-memory" role="tab" aria-selected="false" aria-controls="settings-panel-memory" tabindex="-1" data-settings-tab="memory">记忆索引</button>
+          <button type="button" id="settings-tab-scheduler" role="tab" aria-selected="false" aria-controls="settings-panel-scheduler" tabindex="-1" data-settings-tab="scheduler">定时任务</button>
           <button type="button" id="settings-tab-appearance" role="tab" aria-selected="false" aria-controls="settings-panel-appearance" tabindex="-1" data-settings-tab="appearance">界面偏好</button>
           <button type="button" id="settings-tab-security" role="tab" aria-selected="false" aria-controls="settings-panel-security" tabindex="-1" data-settings-tab="security">账号与会话</button>
         </div>
@@ -1150,6 +1151,30 @@
               <div class="button-row operation-actions">
                 <button type="submit" id="btn-mi-save" disabled>保存配置</button>
                 <button type="button" id="btn-mi-reset" class="secondary">恢复默认值</button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <div id="settings-panel-scheduler" role="tabpanel" aria-labelledby="settings-tab-scheduler" class="settings-grid hidden">
+          <div class="card">
+            <div class="section-heading">
+              <div class="operation-heading"><span class="operation-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.8 1.8"/></svg></span><div><h2>定时任务时区配置</h2><p class="operation-caption">配置内置定时任务的默认执行时区，保存后立即应用于定时任务计划</p></div></div>
+              <span id="sched-settings-badge" class="badge">默认配置</span>
+            </div>
+            <p class="desc">保存后持久写入数据库，并同步更新现有定时任务的执行时区与下次运行时间。</p>
+            <form id="scheduler-settings-form">
+              <div class="form-group">
+                <label for="sched-settings-timezone">定时任务时区</label>
+                <select id="sched-settings-timezone" required>
+                  <option value="Asia/Singapore">Asia/Singapore (UTC+8)</option>
+                  <option value="UTC">UTC (UTC+0)</option>
+                </select>
+                <small class="field-hint">支持 UTC 与 Asia/Singapore（默认 Asia/Singapore）。</small>
+              </div>
+              <small class="field-hint" id="sched-settings-updated-hint">当前使用内置默认值，修改后点击保存即可生效。</small>
+              <div class="button-row operation-actions">
+                <button type="submit" id="btn-sched-settings-save" disabled>保存配置</button>
+                <button type="button" id="btn-sched-settings-reset" class="secondary">恢复默认值</button>
               </div>
             </form>
           </div>

@@ -61,6 +61,7 @@
     schedulerHistoryOpener: null,
     safekeepSettings: null,
     memoryIndexSettings: null,
+    schedulerSettings: null,
     settingsTab: "backup",
     consoleRole: "",
     consoleUsername: "",
@@ -102,7 +103,7 @@
 
   // setSettingsTab updates accessible panels while preserving drafts and shareable URLs.
   function setSettingsTab(name, updateURL = true) {
-    const selected = ["backup", "memory", "appearance", "security"].includes(name) ? name : "backup";
+    const selected = ["backup", "memory", "scheduler", "appearance", "security"].includes(name) ? name : "backup";
     if (state.settingsTab === "backup" && selected !== "backup") {
       resetSecretField($("sk-api-key"));
       resetSecretField($("sk-backup-passphrase"));
@@ -427,6 +428,7 @@
     [/^invalid (json body|tenant role|principal mode|identity provider)/i, t("提交的内容不正确，请刷新页面后重试。")],
     [/admin password change required/i, t("请先修改管理员密码。")],
     [/^invalid schedule timezone/i, t("请填写有效的 IANA 时区，例如 Asia/Singapore 或 UTC。")],
+    [/^timezone must be UTC or Asia\/Singapore/i, t("定时任务时区仅支持 UTC 或 Asia/Singapore。")],
     [/^timeout_seconds must be between/i, t("超时范围为 1 ~ 86400 秒。")],
     [/^(invalid cron expression|cron expression must contain)/i, t("请填写有效的五字段 Cron 表达式（分 时 日 月 周）。")],
     [/^cron expression does not match schedule_type/i, t("执行规则与所选时间粒度不匹配，请重新配置。")],
@@ -492,7 +494,7 @@
     if ($("settings-account-role")) $("settings-account-role").textContent = state.consoleRole === "viewer" ? t("只读运维") : t("管理员");
     if ($("sidebar-account-role")) $("sidebar-account-role").textContent = state.consoleRole === "viewer" ? t("只读运维") : t("管理员");
     if ($("console-readonly-notice")) $("console-readonly-notice").classList.toggle("hidden", state.consoleRole !== "viewer");
-    ["safekeep-settings-form", "memory-index-settings-form"].forEach((id) => {
+    ["safekeep-settings-form", "memory-index-settings-form", "scheduler-settings-form"].forEach((id) => {
       if (!$(id)) return;
       if (state.consoleRole === "viewer") $(id).setAttribute("inert", "");
       else $(id).removeAttribute("inert");
@@ -616,10 +618,12 @@
         if (activeTab() === "tab-audit") {
           await loadAuditCenter();
         } else if (activeTab() === "tab-scheduler") {
-          await loadSchedulerCenter();
+          await Promise.all([loadSchedulerCenter(), loadSchedulerSettings()]);
         } else if (activeTab() === "tab-settings" || activeTab() === "tab-migration") {
           await loadSafekeepSettings();
-          if (activeTab() === "tab-settings") await loadMemoryIndexSettings();
+          if (activeTab() === "tab-settings") {
+            await Promise.all([loadMemoryIndexSettings(), loadSchedulerSettings()]);
+          }
           if (activeTab() === "tab-settings" && state.settingsTab === "security") await loadAccountSecurity();
         }
       }
@@ -1745,11 +1749,17 @@
     document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("hidden", p.id !== tabId));
     renderManagementViews();
     if (tabId === "tab-audit" && state.locationReady) loadAuditCenter().catch((err) => showToast(err.message, true));
-    if (tabId === "tab-scheduler" && state.locationReady) loadSchedulerCenter().catch((err) => showToast(err.message, true));
+    if (tabId === "tab-scheduler" && state.locationReady) {
+      loadSchedulerCenter().catch((err) => showToast(err.message, true));
+      loadSchedulerSettings().catch((err) => showToast(err.message, true));
+    }
     if (tabId === "tab-settings") setSettingsTab(state.settingsTab, false);
     if ((tabId === "tab-settings" || tabId === "tab-migration") && state.locationReady) {
       loadSafekeepSettings().catch((err) => showToast(err.message, true));
-      if (tabId === "tab-settings") loadMemoryIndexSettings().catch((err) => showToast(err.message, true));
+      if (tabId === "tab-settings") {
+        loadMemoryIndexSettings().catch((err) => showToast(err.message, true));
+        loadSchedulerSettings().catch((err) => showToast(err.message, true));
+      }
     }
     if (updateURL) syncLocation(true);
   }
@@ -1859,7 +1869,7 @@
     $("tenant-forms-panel").classList.add("hidden");
     $("create-tenant-card").classList.add("hidden");
     $("project-forms-panel").classList.add("hidden");
-    if (tab === "tab-settings") state.settingsTab = ["memory", "appearance", "security"].includes(params.get("section")) ? params.get("section") : "backup";
+    if (tab === "tab-settings") state.settingsTab = ["memory", "scheduler", "appearance", "security"].includes(params.get("section")) ? params.get("section") : "backup";
     switchMainTab(allowed.includes(tab) ? tab : "tab-overview", false);
     const filterParams = tab === "tab-memories" ? params : new URLSearchParams();
     MEMORY_FILTERS.forEach(([key, id]) => {
@@ -3993,6 +4003,7 @@
     "scheduler.task_run": t("执行定时任务"),
     "scheduler.task_update": t("修改定时任务配置"),
     "settings.memory_index_update": t("更新记忆索引配置"),
+    "settings.scheduler_update": t("更新定时任务配置"),
   };
   const AUDIT_RESOURCE_TYPES = {
     memory: t("知识条目"),
@@ -4572,6 +4583,11 @@
     </article>`).join("") || `<p class="empty-state">${failedOnly ? t("当前页没有异常执行记录。") : t("暂无定时任务执行历史。")}</p>`;
   }
 
+  // defaultScheduleTimezone returns the active system-wide scheduler timezone setting.
+  function defaultScheduleTimezone() {
+    return (state.schedulerSettings && state.schedulerSettings.timezone) || "Asia/Singapore";
+  }
+
   // openSchedulerConfigModal restores calendar rules and maps legacy intervals to a calendar preset.
   function openSchedulerConfigModal(taskName) {
     const task = state.schedulerTasks.find((item) => item.name === taskName);
@@ -4594,7 +4610,7 @@
       : "every_minute";
     const scheduleType = isLegacyInterval ? (selected || fallbackPreset) : (selected || "cron");
     $("sched-cfg-schedule-type").value = scheduleType;
-    $("sched-cfg-timezone").value = task.timezone || "Asia/Singapore";
+    $("sched-cfg-timezone").value = task.timezone || defaultScheduleTimezone();
     $("sched-cfg-cron").value = presets[scheduleType] || task.cron_expression || "0 0 * * *";
     $("sched-cfg-timeout").value = task.timeout_seconds || 600;
     updateScheduleFields();
@@ -4730,7 +4746,7 @@
       if (request !== state.schedulerPreviewRequest || $("scheduler-config-modal").classList.contains("hidden")) return;
       const times = result.next_runs || [];
       if (times.length !== 5) throw new Error(t("无法计算未来 5 次执行时间。"));
-      const zone = payload.timezone || "Asia/Singapore";
+      const zone = payload.timezone || defaultScheduleTimezone();
       $("sched-cfg-next-runs").innerHTML = times.map((time) => `<li><time datetime="${escapeHtml(time)}">${escapeHtml(formatScheduleTime(time, zone))}</time></li>`).join("");
       $("sched-cfg-preview-status").textContent = describeTaskCron(payload.cron_expression) || payload.cron_expression;
       state.schedulerPreviewValid = true;
@@ -4760,7 +4776,7 @@
 
   // formatScheduleTime keeps list and preview dates in the same explicit execution time zone.
   function formatScheduleTime(value, timezone) {
-    return new Intl.DateTimeFormat(locale, { timeZone: timezone || "Asia/Singapore", dateStyle: "medium", timeStyle: "medium", hour12: false }).format(new Date(value));
+    return new Intl.DateTimeFormat(locale, { timeZone: timezone || defaultScheduleTimezone(), dateStyle: "medium", timeStyle: "medium", hour12: false }).format(new Date(value));
   }
 
   // describeTaskCron adapts the reference description rules and leaves complex expressions untranslated.
@@ -5361,6 +5377,86 @@
       body: JSON.stringify(opts),
     });
     return res;
+  }
+
+  const DEFAULT_SCHEDULER_SETTINGS = {
+    timezone: "Asia/Singapore",
+  };
+  const SUPPORTED_SCHEDULER_TIMEZONES = ["Asia/Singapore", "UTC"];
+
+  function readSchedulerSettingsDraft() {
+    return {
+      timezone: String($("sched-settings-timezone")?.value ?? "").trim(),
+    };
+  }
+
+  function isValidSchedulerSettingsDraft(d) {
+    return SUPPORTED_SCHEDULER_TIMEZONES.includes(d.timezone);
+  }
+
+  function isSchedulerSettingsDirty() {
+    const saved = state.schedulerSettings;
+    if (!saved) return false;
+    return readSchedulerSettingsDraft().timezone !== (saved.timezone || DEFAULT_SCHEDULER_SETTINGS.timezone);
+  }
+
+  function canSaveSchedulerSettings() {
+    if (!isSchedulerSettingsDirty()) return false;
+    return isValidSchedulerSettingsDraft(readSchedulerSettingsDraft());
+  }
+
+  async function loadSchedulerSettings() {
+    const data = await api("/api/admin/settings/scheduler");
+    const form = $("scheduler-settings-form");
+    if (state.schedulerSettings && form && (isSchedulerSettingsDirty() || form.contains(document.activeElement) || form.dataset.submitting === "true")) return;
+    state.schedulerSettings = data;
+    renderSchedulerSettings(data);
+  }
+
+  function renderSchedulerSettings(data) {
+    if (!data || !$("scheduler-settings-form")) return;
+    const tz = SUPPORTED_SCHEDULER_TIMEZONES.includes(data.timezone) ? data.timezone : DEFAULT_SCHEDULER_SETTINGS.timezone;
+    $("sched-settings-timezone").value = tz;
+    $("btn-sched-settings-save").disabled = true;
+
+    const customized = tz !== DEFAULT_SCHEDULER_SETTINGS.timezone;
+    const badge = $("sched-settings-badge");
+    if (badge) {
+      badge.textContent = customized ? t("已自定义") : t("默认配置");
+      badge.className = "badge " + (customized ? "success" : "");
+    }
+    if ($("sched-settings-updated-hint")) {
+      $("sched-settings-updated-hint").textContent = data.updated_at
+        ? t`最近更新于 ${formatDate(data.updated_at)}（对所有服务端实例即时生效）。`
+        : t("当前使用内置默认值，修改后点击保存即可生效。");
+    }
+  }
+
+  if ($("scheduler-settings-form")) {
+    onSubmit("scheduler-settings-form", async (e) => {
+      e.preventDefault();
+      const payload = readSchedulerSettingsDraft();
+      const updated = await api("/api/admin/settings/scheduler", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      state.schedulerSettings = updated;
+      renderSchedulerSettings(updated);
+      if (typeof loadSchedulerTasks === "function") {
+        loadSchedulerTasks().catch(() => {});
+      }
+      showToast(t("定时任务时区配置已保存"));
+    }, canSaveSchedulerSettings);
+  }
+
+  if ($("btn-sched-settings-reset")) {
+    $("btn-sched-settings-reset").addEventListener("click", () => {
+      const form = $("scheduler-settings-form");
+      if (!form) return;
+      clearFormErrors(form);
+      $("sched-settings-timezone").value = DEFAULT_SCHEDULER_SETTINGS.timezone;
+      $("btn-sched-settings-save").disabled = !canSaveSchedulerSettings();
+    });
   }
 
   if ($("btn-mig-export-safekeep")) {

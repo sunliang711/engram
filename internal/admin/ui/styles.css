@@ -1545,13 +1545,13 @@ body:has(.modal-backdrop:not(.hidden)) { overflow: hidden; }
 .upload-zone .field-hint { margin: 0; font-size: 12px; }
 .upload-zone input[type="file"] { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
 .operations-page .settings-grid { grid-template-columns: minmax(0, 1fr); max-width: 860px; }
-#safekeep-settings-form, #memory-index-settings-form { padding-top: 2px; }
-#safekeep-settings-form .form-group, #memory-index-settings-form .form-group { margin-bottom: 14px; }
-#safekeep-settings-form > .form-row, #memory-index-settings-form > .form-row { padding-top: 14px; border-top: 1px solid var(--border); }
+#safekeep-settings-form, #memory-index-settings-form, #scheduler-settings-form { padding-top: 2px; }
+#safekeep-settings-form .form-group, #memory-index-settings-form .form-group, #scheduler-settings-form .form-group { margin-bottom: 14px; }
+#safekeep-settings-form > .form-row, #memory-index-settings-form > .form-row, #scheduler-settings-form > .form-row { padding-top: 14px; border-top: 1px solid var(--border); }
 #safekeep-settings-form .section-heading { align-items: center; gap: 8px; }
 #safekeep-settings-form .section-heading .field-hint { margin-top: 0; }
 #safekeep-settings-form .section-heading button { flex-shrink: 0; padding: 4px 10px; font-size: 12px; box-shadow: none; color: var(--text-secondary); }
-#safekeep-settings-form .operation-actions, #memory-index-settings-form .operation-actions { padding-top: 14px; margin-top: 16px; }
+#safekeep-settings-form .operation-actions, #memory-index-settings-form .operation-actions, #scheduler-settings-form .operation-actions { padding-top: 14px; margin-top: 16px; }
 #sk-test-result:empty { display: none; }
 #tab-scheduler .scheduler-card { padding: 0; overflow: hidden; }
 .scheduler-card > .section-heading { padding: 20px 24px; margin: 0; }
@@ -1597,7 +1597,7 @@ body:has(.modal-backdrop:not(.hidden)) { overflow: hidden; }
   .operations-page .operation-actions button { flex: 1 1 auto; }
   .operations-page .section-heading { flex-wrap: wrap; gap: 10px; }
   .scheduler-card > .section-heading { padding: 18px 16px; }
-  #safekeep-settings-form .form-row, #memory-index-settings-form .form-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  #safekeep-settings-form .form-row, #memory-index-settings-form .form-row, #scheduler-settings-form .form-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
 
 /* Settings tabs separate persistent integration settings from browser and account preferences. */
@@ -1615,8 +1615,8 @@ body:has(.modal-backdrop:not(.hidden)) { overflow: hidden; }
 .active-session-agent { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; margin: 6px 0; }
 .active-session > button { flex-shrink: 0; }
 #console-accounts-table .row-actions { flex-wrap: wrap; }
-:root[data-console-role="viewer"] :is(#create-tenant-card, #tenant-forms-panel, #project-forms-panel, #member-token-form, #member-role-form, #add-project-remote-form, #add-project-member-form, #member-projects-table select, #project-members-table select, #btn-new-tenant, #btn-add-member, #btn-new-project, #btn-new-memory, #btn-rename-tenant, #btn-rename-member, #btn-rename-project, #btn-remove-member-tenant, #btn-save-all-member-projects, #btn-member-projects-all-writer, #btn-member-projects-all-reader, #btn-member-projects-all-none, #btn-download-export-zip, #btn-edit-memory, #btn-pin-memory, #btn-restore-memory, #btn-sk-save, #btn-sk-test, #btn-mi-save, #btn-mi-reset, [data-tab="tab-migration"], #app-view .danger, #app-view .danger-outline, .btn-edit-mem-row, .btn-edit-remote, .btn-delete-remote, .btn-save-member-project, .btn-save-proj-member-inline, .btn-sched-toggle, .btn-sched-config, .btn-sched-run, .btn-run-audit-task, .btn-apply-token, .btn-toggle-token, .btn-copy-token) { display: none !important; }
-:root[data-console-role="viewer"] :is(#safekeep-settings-form, #memory-index-settings-form) { opacity: .8; }
+:root[data-console-role="viewer"] :is(#create-tenant-card, #tenant-forms-panel, #project-forms-panel, #member-token-form, #member-role-form, #add-project-remote-form, #add-project-member-form, #member-projects-table select, #project-members-table select, #btn-new-tenant, #btn-add-member, #btn-new-project, #btn-new-memory, #btn-rename-tenant, #btn-rename-member, #btn-rename-project, #btn-remove-member-tenant, #btn-save-all-member-projects, #btn-member-projects-all-writer, #btn-member-projects-all-reader, #btn-member-projects-all-none, #btn-download-export-zip, #btn-edit-memory, #btn-pin-memory, #btn-restore-memory, #btn-sk-save, #btn-sk-test, #btn-mi-save, #btn-mi-reset, #btn-sched-settings-save, #btn-sched-settings-reset, [data-tab="tab-migration"], #app-view .danger, #app-view .danger-outline, .btn-edit-mem-row, .btn-edit-remote, .btn-delete-remote, .btn-save-member-project, .btn-save-proj-member-inline, .btn-sched-toggle, .btn-sched-config, .btn-sched-run, .btn-run-audit-task, .btn-apply-token, .btn-toggle-token, .btn-copy-token) { display: none !important; }
+:root[data-console-role="viewer"] :is(#safekeep-settings-form, #memory-index-settings-form, #scheduler-settings-form) { opacity: .8; }
 .settings-preference-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 22px 0; border-top: 1px solid var(--border); }
 .settings-preference-row:last-child { padding-bottom: 0; }
 .settings-preference-row label, .settings-preference-row .field-label { margin-bottom: 5px; color: var(--text); }

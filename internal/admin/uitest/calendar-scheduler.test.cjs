@@ -109,6 +109,10 @@ test('editing preserves existing custom dates, time zones, timeouts and upgrades
   assert.equal(h.$('sched-cfg-schedule-type').value, 'every_5_minutes');
   assert.equal(h.context.calendarSchedulePayload().cron_expression, '*/5 * * * *');
   assert.equal(h.$('btn-save-scheduler-config').disabled, false);
+  h.state.schedulerTasks.push(task('legacy-no-tz', { schedule_type: 'interval', cron_expression: '', timezone: '', interval_seconds: 300 }));
+  h.state.schedulerSettings = { timezone: 'UTC' };
+  await h.context.openSchedulerConfigModal('legacy-no-tz');
+  assert.equal(h.$('sched-cfg-timezone').value, 'UTC');
   assert.match(html, /class="scheduler-drawer"/);
   assert.match(html, /id="scheduler-history-modal"/);
 });

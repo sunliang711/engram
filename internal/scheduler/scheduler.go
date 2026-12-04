@@ -104,6 +104,7 @@ func (s *Scheduler) Sync(ctx context.Context) error {
 	}
 	s.mu.RUnlock()
 
+	defaultTZ := s.DefaultTimezone(ctx)
 	now := time.Now().UTC()
 	for _, spec := range specs {
 		cfgJSON, err := json.Marshal(spec.DefaultConfig)
@@ -122,13 +123,13 @@ func (s *Scheduler) Sync(ctx context.Context) error {
 		if _, err := s.pool.Exec(ctx, `
 			INSERT INTO scheduled_tasks (
 				name, display_name, description, task_type, enabled,
-				interval_seconds, config_json, next_run_at, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+				interval_seconds, config_json, next_run_at, timezone, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
 			ON CONFLICT (name) DO UPDATE SET
 				display_name = EXCLUDED.display_name,
 				description = EXCLUDED.description,
 				task_type = EXCLUDED.task_type
-		`, spec.Name, spec.DisplayName, spec.Description, spec.TaskType, spec.DefaultEnabled, intervalSec, cfgJSON, nextRun, now); err != nil {
+		`, spec.Name, spec.DisplayName, spec.Description, spec.TaskType, spec.DefaultEnabled, intervalSec, cfgJSON, nextRun, defaultTZ, now); err != nil {
 			return fmt.Errorf("sync scheduled task %s: %w", spec.Name, err)
 		}
 	}
@@ -354,7 +355,11 @@ func (s *Scheduler) executeTask(ctx context.Context, name, triggerType, actorNam
 
 	var nextRun *time.Time
 	if enabled && intervalSeconds > 0 {
-		t, err := nextScheduledRun(scheduleType, cronExpression, timezone, intervalSeconds, finishedAt)
+		tz := strings.TrimSpace(timezone)
+		if tz == "" {
+			tz = s.DefaultTimezone(ctx)
+		}
+		t, err := nextScheduledRun(scheduleType, cronExpression, tz, intervalSeconds, finishedAt)
 		if err != nil {
 			return nil, apperror.Wrap(apperror.CodeInvalidArgument, "calculate next scheduled run", err)
 		}
@@ -572,7 +577,7 @@ func (s *Scheduler) UpdateTask(ctx context.Context, req UpdateTaskRequest, actor
 		expression = ""
 	}
 	if timezone == "" {
-		timezone = defaultScheduleTimezone
+		timezone = s.DefaultTimezone(ctx)
 	}
 	scheduleChanged := intervalChanged || scheduleType != current.ScheduleType || expression != current.CronExpression || timezone != current.Timezone
 	validatedNext, err := nextScheduledRun(scheduleType, expression, timezone, intervalSeconds, time.Now().UTC())

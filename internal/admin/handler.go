@@ -155,6 +155,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/integrations/safekeep/test", h.requireActiveAdmin(h.handleSafekeepTest))
 	mux.HandleFunc("/api/admin/integrations/safekeep/backup", h.requireActiveAdmin(h.handleSafekeepBackupNow))
 	mux.HandleFunc("/api/admin/settings/memory-index", h.requireActiveAdmin(h.handleMemoryIndexSettings))
+	mux.HandleFunc("/api/admin/settings/scheduler", h.requireActiveAdmin(h.handleSchedulerSettings))
 }
 
 // isUIRoutePath matches Web UI SPA paths so browser refreshes and deep links serve index.html

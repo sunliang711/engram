@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -11,8 +12,6 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-const defaultScheduleTimezone = "Asia/Singapore"
-
 // SchedulePreviewRequest uses the same schedule fields as task updates without changing persisted state.
 type SchedulePreviewRequest struct {
 	ScheduleType    string `json:"schedule_type"`
@@ -20,6 +19,14 @@ type SchedulePreviewRequest struct {
 	Timezone        string `json:"timezone"`
 	Interval        string `json:"interval"`
 	IntervalSeconds int64  `json:"interval_seconds"`
+}
+
+// PreviewSchedule validates a draft using the scheduler's configured default timezone when omitted.
+func (s *Scheduler) PreviewSchedule(ctx context.Context, req SchedulePreviewRequest, after time.Time) ([]time.Time, error) {
+	if strings.TrimSpace(req.Timezone) == "" {
+		req.Timezone = s.DefaultTimezone(ctx)
+	}
+	return PreviewSchedule(req, after)
 }
 
 // PreviewSchedule validates a draft and returns its next five occurrences using the execution calculator.
@@ -30,7 +37,7 @@ func PreviewSchedule(req SchedulePreviewRequest, after time.Time) ([]time.Time, 
 	}
 	zone := strings.TrimSpace(req.Timezone)
 	if zone == "" {
-		zone = defaultScheduleTimezone
+		zone = DefaultScheduleTimezone
 	}
 	interval := req.IntervalSeconds
 	if kind == "interval" && strings.TrimSpace(req.Interval) != "" {
