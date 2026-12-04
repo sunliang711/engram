@@ -193,7 +193,7 @@ test('memory index settings validate bounds, track dirty state, reset to default
   assert.equal($('btn-mi-save').disabled, false);
 });
 
-test('scheduler timezone settings support UTC and Asia/Singapore, track dirty state, reset, and refresh tasks', async () => {
+test('scheduler timezone settings support any valid IANA timezone, track dirty state, reset, and refresh tasks', async () => {
   const nodes = new Map(), requests = [], notices = [];
   let taskReloads = 0;
   const node = (id) => {
@@ -240,32 +240,36 @@ test('scheduler timezone settings support UTC and Asia/Singapore, track dirty st
   assert.equal($('sched-settings-badge').textContent, '默认配置');
   assert.equal(context.canSaveSchedulerSettings(), false);
 
-  // Unsupported timezone cannot save.
-  $('sched-settings-timezone').value = 'America/New_York';
-  assert.equal(context.canSaveSchedulerSettings(), false);
+  // Invalid or Local timezones cannot save.
+  for (const invalidTZ of ['', 'Local', 'invalid/zone']) {
+    $('sched-settings-timezone').value = invalidTZ;
+    assert.equal(context.canSaveSchedulerSettings(), false);
+  }
 
-  // Selecting UTC enables save and submits PUT payload, then reloads tasks.
-  $('sched-settings-timezone').value = 'UTC';
+  // Valid IANA timezones such as America/New_York and UTC enable save and submit PUT payload, then reload tasks.
+  $('sched-settings-timezone').value = 'America/New_York';
   assert.equal(context.canSaveSchedulerSettings(), true);
-  $('scheduler-settings-form').events.change();
+  $('sched-settings-timezone').value = 'Asia/Shanghai';
+  assert.equal(context.canSaveSchedulerSettings(), true);
+  $('scheduler-settings-form').events.input();
   assert.equal($('btn-sched-settings-save').disabled, false);
 
   await $('scheduler-settings-form').events.submit({ preventDefault() {} });
   assert.equal(requests.at(-1).url, '/api/admin/settings/scheduler');
   assert.equal(requests.at(-1).method, 'PUT');
-  assert.deepEqual(requests.at(-1).body, { timezone: 'UTC' });
+  assert.deepEqual(requests.at(-1).body, { timezone: 'Asia/Shanghai' });
   assert.equal($('sched-settings-badge').textContent, '已自定义');
   assert.equal($('btn-sched-settings-save').disabled, true);
   assert.equal(taskReloads, 1);
 
   // Background refresh must not clobber an unsaved draft.
-  $('sched-settings-timezone').value = 'Asia/Singapore';
-  serverState = { timezone: 'UTC', updated_at: '2026-12-04T09:05:00Z' };
-  await context.loadSchedulerSettings();
-  assert.equal($('sched-settings-timezone').value, 'Asia/Singapore');
-
-  // Reset restores Asia/Singapore default and enables save when saved state is UTC.
   $('sched-settings-timezone').value = 'UTC';
+  serverState = { timezone: 'Asia/Shanghai', updated_at: '2026-12-04T09:05:00Z' };
+  await context.loadSchedulerSettings();
+  assert.equal($('sched-settings-timezone').value, 'UTC');
+
+  // Reset restores Asia/Singapore default and enables save when saved state is Asia/Shanghai.
+  $('sched-settings-timezone').value = 'Asia/Shanghai';
   $('btn-sched-settings-reset').events.click();
   assert.equal($('sched-settings-timezone').value, 'Asia/Singapore');
   assert.equal($('btn-sched-settings-save').disabled, false);

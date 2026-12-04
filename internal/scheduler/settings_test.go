@@ -19,11 +19,13 @@ func TestSchedulerSettings_ValidationAndDefaults(t *testing.T) {
 	if err := def.Validate(); err != nil {
 		t.Fatalf("expected default settings to validate: %v", err)
 	}
-	if err := (SchedulerSettings{Timezone: "UTC"}).Validate(); err != nil {
-		t.Fatalf("expected UTC to validate: %v", err)
+	for _, valid := range []string{"UTC", "Asia/Singapore", "Asia/Shanghai", "America/New_York", "Europe/London", "Asia/Tokyo"} {
+		if err := (SchedulerSettings{Timezone: valid}).Validate(); err != nil {
+			t.Fatalf("expected %q to validate: %v", valid, err)
+		}
 	}
 
-	for _, bad := range []string{"", " ", "Local", "Asia/Shanghai", "America/New_York", "invalid/zone"} {
+	for _, bad := range []string{"", " ", "Local", "invalid/zone", "Mars/Olympus"} {
 		if err := (SchedulerSettings{Timezone: bad}).Validate(); err == nil {
 			t.Fatalf("expected validation error for timezone %q", bad)
 		}

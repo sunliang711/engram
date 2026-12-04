@@ -428,7 +428,6 @@
     [/^invalid (json body|tenant role|principal mode|identity provider)/i, t("提交的内容不正确，请刷新页面后重试。")],
     [/admin password change required/i, t("请先修改管理员密码。")],
     [/^invalid schedule timezone/i, t("请填写有效的 IANA 时区，例如 Asia/Singapore 或 UTC。")],
-    [/^timezone must be UTC or Asia\/Singapore/i, t("定时任务时区仅支持 UTC 或 Asia/Singapore。")],
     [/^timeout_seconds must be between/i, t("超时范围为 1 ~ 86400 秒。")],
     [/^(invalid cron expression|cron expression must contain)/i, t("请填写有效的五字段 Cron 表达式（分 时 日 月 周）。")],
     [/^cron expression does not match schedule_type/i, t("执行规则与所选时间粒度不匹配，请重新配置。")],
@@ -5382,7 +5381,16 @@
   const DEFAULT_SCHEDULER_SETTINGS = {
     timezone: "Asia/Singapore",
   };
-  const SUPPORTED_SCHEDULER_TIMEZONES = ["Asia/Singapore", "UTC"];
+
+  function isValidSchedulerTimezone(tz) {
+    if (!tz || tz === "Local") return false;
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: tz });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function readSchedulerSettingsDraft() {
     return {
@@ -5391,7 +5399,7 @@
   }
 
   function isValidSchedulerSettingsDraft(d) {
-    return SUPPORTED_SCHEDULER_TIMEZONES.includes(d.timezone);
+    return isValidSchedulerTimezone(d.timezone);
   }
 
   function isSchedulerSettingsDirty() {
@@ -5415,7 +5423,8 @@
 
   function renderSchedulerSettings(data) {
     if (!data || !$("scheduler-settings-form")) return;
-    const tz = SUPPORTED_SCHEDULER_TIMEZONES.includes(data.timezone) ? data.timezone : DEFAULT_SCHEDULER_SETTINGS.timezone;
+    const rawTZ = String(data.timezone || "").trim();
+    const tz = isValidSchedulerTimezone(rawTZ) ? rawTZ : DEFAULT_SCHEDULER_SETTINGS.timezone;
     $("sched-settings-timezone").value = tz;
     $("btn-sched-settings-save").disabled = true;
 

@@ -1165,11 +1165,8 @@
             <form id="scheduler-settings-form">
               <div class="form-group">
                 <label for="sched-settings-timezone">定时任务时区</label>
-                <select id="sched-settings-timezone" required>
-                  <option value="Asia/Singapore">Asia/Singapore (UTC+8)</option>
-                  <option value="UTC">UTC (UTC+0)</option>
-                </select>
-                <small class="field-hint">支持 UTC 与 Asia/Singapore（默认 Asia/Singapore）。</small>
+                <input type="text" id="sched-settings-timezone" list="scheduler-timezones" value="Asia/Singapore" placeholder="例如 Asia/Singapore、Asia/Shanghai 或 UTC" required />
+                <small class="field-hint">支持任意有效的 IANA 时区（例如 Asia/Singapore、Asia/Shanghai、UTC、America/New_York），默认 Asia/Singapore。</small>
               </div>
               <small class="field-hint" id="sched-settings-updated-hint">当前使用内置默认值，修改后点击保存即可生效。</small>
               <div class="button-row operation-actions">

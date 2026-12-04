@@ -44,14 +44,22 @@ func TestHandleSchedulerSettings_ValidationAndDefaults(t *testing.T) {
 		t.Fatalf("expected 400 Bad Request for empty update, got %d: %s", recEmpty.Code, recEmpty.Body.String())
 	}
 
-	// Unsupported timezones must be rejected with 400.
-	for _, raw := range []string{`{"timezone":"Asia/Shanghai"}`, `{"timezone":"Local"}`, `{"timezone":""}`} {
+	// Invalid timezones must be rejected with 400.
+	for _, raw := range []string{`{"timezone":"bad/zone"}`, `{"timezone":"Local"}`, `{"timezone":""}`} {
 		recBadTZ := httptest.NewRecorder()
 		reqBadTZ := httptest.NewRequest(http.MethodPut, "/api/admin/settings/scheduler", bytes.NewBufferString(raw))
 		h.handleSchedulerSettings(recBadTZ, reqBadTZ)
 		if recBadTZ.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 Bad Request for %s, got %d: %s", raw, recBadTZ.Code, recBadTZ.Body.String())
 		}
+	}
+
+	// Valid non-default IANA timezones (e.g. Asia/Shanghai) pass validation (reaching nil-pool 500 rather than 400).
+	recValidOther := httptest.NewRecorder()
+	reqValidOther := httptest.NewRequest(http.MethodPut, "/api/admin/settings/scheduler", bytes.NewBufferString(`{"timezone":"Asia/Shanghai"}`))
+	h.handleSchedulerSettings(recValidOther, reqValidOther)
+	if recValidOther.Code == http.StatusBadRequest {
+		t.Fatalf("expected valid IANA timezone Asia/Shanghai to pass validation, got 400: %s", recValidOther.Body.String())
 	}
 
 	// Unsupported HTTP method must return 405.

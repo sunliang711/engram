@@ -17,9 +17,6 @@ const (
 	DefaultScheduleTimezone = "Asia/Singapore"
 )
 
-// SupportedScheduleTimezones lists all allowed system-wide scheduler timezone options.
-var SupportedScheduleTimezones = []string{"Asia/Singapore", "UTC"}
-
 // SchedulerSettings configures persistent global defaults for scheduled tasks.
 type SchedulerSettings struct {
 	Timezone  string     `json:"timezone"`
@@ -38,26 +35,22 @@ func DefaultSettings() SchedulerSettings {
 	}
 }
 
-// IsSupportedTimezone reports whether tz is one of the supported system timezone options.
-func IsSupportedTimezone(tz string) bool {
-	for _, candidate := range SupportedScheduleTimezones {
-		if tz == candidate {
-			return true
-		}
+// ValidateTimezone normalizes and verifies that tz is a valid portable IANA timezone.
+func ValidateTimezone(tz string) (string, error) {
+	zone := strings.TrimSpace(tz)
+	if zone == "" || zone == "Local" {
+		return "", apperror.New(apperror.CodeInvalidArgument, "invalid schedule timezone")
 	}
-	return false
+	if _, err := time.LoadLocation(zone); err != nil {
+		return "", apperror.New(apperror.CodeInvalidArgument, "invalid schedule timezone")
+	}
+	return zone, nil
 }
 
-// Validate checks that the configured scheduler timezone is supported.
+// Validate checks that the configured scheduler timezone is a valid IANA timezone.
 func (s SchedulerSettings) Validate() error {
-	tz := strings.TrimSpace(s.Timezone)
-	if !IsSupportedTimezone(tz) {
-		return apperror.New(apperror.CodeInvalidArgument, "timezone must be UTC or Asia/Singapore")
-	}
-	if _, err := time.LoadLocation(tz); err != nil {
-		return apperror.New(apperror.CodeInvalidArgument, "invalid schedule timezone")
-	}
-	return nil
+	_, err := ValidateTimezone(s.Timezone)
+	return err
 }
 
 // GetSettings loads persisted scheduler settings or returns built-in defaults when unconfigured.
@@ -79,8 +72,10 @@ func (s *Scheduler) GetSettings(ctx context.Context) (SchedulerSettings, error) 
 	if err != nil {
 		return settings, apperror.Wrap(apperror.CodeInternalError, "query scheduler settings", err)
 	}
-	if !IsSupportedTimezone(strings.TrimSpace(settings.Timezone)) {
+	if normalized, err := ValidateTimezone(settings.Timezone); err != nil {
 		settings.Timezone = DefaultScheduleTimezone
+	} else {
+		settings.Timezone = normalized
 	}
 	if updatedAt.Valid {
 		t := updatedAt.Time
@@ -92,10 +87,13 @@ func (s *Scheduler) GetSettings(ctx context.Context) (SchedulerSettings, error) 
 // DefaultTimezone returns the active system-wide scheduler timezone, falling back to Asia/Singapore.
 func (s *Scheduler) DefaultTimezone(ctx context.Context) string {
 	settings, err := s.GetSettings(ctx)
-	if err != nil || !IsSupportedTimezone(strings.TrimSpace(settings.Timezone)) {
+	if err != nil {
 		return DefaultScheduleTimezone
 	}
-	return strings.TrimSpace(settings.Timezone)
+	if normalized, err := ValidateTimezone(settings.Timezone); err == nil {
+		return normalized
+	}
+	return DefaultScheduleTimezone
 }
 
 // UpdateSettings persists the scheduler timezone, updates scheduled tasks to use it, and wakes the scheduler.
@@ -103,9 +101,8 @@ func (s *Scheduler) UpdateSettings(ctx context.Context, req UpdateSchedulerSetti
 	if req.Timezone == nil {
 		return SchedulerSettings{}, apperror.New(apperror.CodeInvalidArgument, "timezone is required")
 	}
-	nextTZ := strings.TrimSpace(*req.Timezone)
-	candidate := SchedulerSettings{Timezone: nextTZ}
-	if err := candidate.Validate(); err != nil {
+	nextTZ, err := ValidateTimezone(*req.Timezone)
+	if err != nil {
 		return SchedulerSettings{}, err
 	}
 	if s == nil || s.pool == nil {
