@@ -1165,8 +1165,8 @@
             <form id="scheduler-settings-form">
               <div class="form-group">
                 <label for="sched-settings-timezone">定时任务时区</label>
-                <input type="text" id="sched-settings-timezone" list="scheduler-timezones" value="Asia/Singapore" placeholder="例如 Asia/Singapore、Asia/Shanghai 或 UTC" required />
-                <small class="field-hint">支持任意有效的 IANA 时区（例如 Asia/Singapore、Asia/Shanghai、UTC、America/New_York），默认 Asia/Singapore。</small>
+                <input type="text" id="sched-settings-timezone" class="custom-select" data-timezone-select value="Asia/Singapore" role="combobox" aria-haspopup="listbox" aria-expanded="false" autocomplete="off" readonly required />
+                <small class="field-hint">从完整 IANA 时区列表中搜索并选择，默认 Asia/Singapore。</small>
               </div>
               <small class="field-hint" id="sched-settings-updated-hint">当前使用内置默认值，修改后点击保存即可生效。</small>
               <div class="button-row operation-actions">
@@ -1441,14 +1441,7 @@
         </div>
         <div class="form-group" id="sched-cfg-timezone-group">
           <label for="sched-cfg-timezone">执行时区</label>
-          <input type="text" id="sched-cfg-timezone" list="scheduler-timezones" value="Asia/Singapore" required />
-          <datalist id="scheduler-timezones">
-            <option value="Asia/Singapore"></option>
-            <option value="Asia/Shanghai"></option>
-            <option value="UTC"></option>
-            <option value="America/New_York"></option>
-            <option value="Europe/London"></option>
-          </datalist>
+          <input type="text" id="sched-cfg-timezone" class="custom-select" data-timezone-select value="Asia/Singapore" role="combobox" aria-haspopup="listbox" aria-expanded="false" autocomplete="off" readonly required />
         </div>
         <div class="form-group schedule-preview" aria-live="polite" aria-atomic="true">
           <span class="field-label">未来执行时间</span>
@@ -1671,5 +1664,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <script src="/ui/markdown.js"></script>
   <script src="/ui/app.js"></script>
+  <script src="/ui/select.js"></script>
 </body>
 </html>
