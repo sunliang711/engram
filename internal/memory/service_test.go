@@ -83,6 +83,11 @@ func setupTestEnv(t *testing.T) *testEnv {
 		database.Close()
 		t.Fatalf("truncate tables: %v", err)
 	}
+	// Index settings fall back to the built-in defaults without a stored row.
+	if _, err := database.Pool.Exec(ctx, `DELETE FROM memory_index_settings`); err != nil {
+		database.Close()
+		t.Fatalf("reset index settings: %v", err)
+	}
 
 	log := observability.NewLogger("error", os.Stderr)
 	authenticator, err := auth.NewAuthenticator(database.Pool, cfg.Auth)
