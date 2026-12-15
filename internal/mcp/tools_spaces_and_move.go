@@ -8,6 +8,7 @@ const serverInstructions = `Engram stores durable shared memories across three c
 3. theme space (kind='space'): non-repository containers for infrastructure/network topology, ops/troubleshooting, cross-repo system architecture, shared tooling, or research topics.
 
 Workflow:
+- Keep the start cheap: pass include_pinned_content=true to the first memory_discover of a session to get every listed pinned memory's full body in one call; pass skip_global_index=true when later switching project or space in the same session; read several memories in one memory_read call via memory_ids; pass omit_summary=true to memory_query for wide title-only listings.
 - Inside a Git repo: call memory_discover with remotes/project_marker (register via project_register if unregistered).
 - Outside a Git repo or for ad-hoc ops/network/troubleshooting tasks: call memory_discover(allow_global_only=true) to read global rules and see your available spaces, or call project_list to browse all readable projects/spaces; then call memory_discover(project_name=...) to enter a space (or create one via project_register(kind='space'); if it reports SIMILAR_SPACES_EXIST, reuse a listed space unless the topic is genuinely separate).
 - Macro/cross-project visibility (read-only): use memory_query(project_scope='related') to search linked projects/spaces, or memory_query(project_scope='all_readable') / project_ids for tenant-wide search; memory_read can read any memory you have read access to across projects.

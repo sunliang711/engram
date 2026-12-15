@@ -55,7 +55,7 @@ func TestToolDefinitions_MemoryDiscoverHasClearDescriptions(t *testing.T) {
 		t.Fatalf("unexpected properties type: %T", schema["properties"])
 	}
 
-	for _, field := range []string{"project_marker", "marker_path", "workspace_path", "allow_global_only", "remotes"} {
+	for _, field := range []string{"project_marker", "marker_path", "workspace_path", "allow_global_only", "remotes", "include_pinned_content", "skip_global_index"} {
 		prop, ok := props[field].(map[string]any)
 		if !ok {
 			t.Fatalf("missing property %q in memory_discover", field)
@@ -64,6 +64,55 @@ func TestToolDefinitions_MemoryDiscoverHasClearDescriptions(t *testing.T) {
 		if desc == "" {
 			t.Fatalf("expected non-empty description for memory_discover.%s", field)
 		}
+	}
+}
+
+// TestSessionStartArgumentsMatchSchemas keeps the advertised session-start arguments decodable
+// by the strict request decoder, which rejects any field the request struct lacks.
+func TestSessionStartArgumentsMatchSchemas(t *testing.T) {
+	schemaProps := map[string]map[string]any{}
+	for _, d := range toolDefinitions() {
+		name, _ := d["name"].(string)
+		schema, _ := d["inputSchema"].(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		schemaProps[name] = props
+	}
+	cases := []struct {
+		tool  string
+		field string
+		args  string
+		dst   any
+	}{
+		{"memory_discover", "include_pinned_content", `{"allow_global_only":true,"include_pinned_content":true,"skip_global_index":true}`, &memory.DiscoverRequest{}},
+		{"memory_discover", "skip_global_index", `{"skip_global_index":true}`, &memory.DiscoverRequest{}},
+		{"memory_read", "memory_ids", `{"project_context":"c","memory_ids":["a","b"]}`, &memory.ReadRequest{}},
+		{"memory_query", "omit_summary", `{"project_context":"c","omit_summary":true}`, &memory.QueryRequest{}},
+	}
+	for _, c := range cases {
+		if _, ok := schemaProps[c.tool][c.field]; !ok {
+			t.Fatalf("%s schema lacks %q", c.tool, c.field)
+		}
+		if err := memory.DecodeStrictJSON([]byte(c.args), c.dst); err != nil {
+			t.Fatalf("%s rejects %s: %v", c.tool, c.args, err)
+		}
+	}
+
+	readSchema := map[string]any{}
+	for _, d := range toolDefinitions() {
+		if d["name"] == "memory_read" {
+			readSchema = d["inputSchema"].(map[string]any)
+		}
+	}
+	if required := readSchema["required"].([]string); len(required) != 1 || required[0] != "project_context" {
+		t.Fatalf("memory_read must require only project_context so memory_ids alone is valid, got %v", required)
+	}
+
+	b, err := json.Marshal(memory.DiscoverResponse{ProjectContext: "ctx", Mode: "project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "global_index") {
+		t.Fatalf("a skipped global index must be absent from the response: %s", b)
 	}
 }
 
@@ -108,7 +157,7 @@ func TestCompactIndexAndSummarySerialization(t *testing.T) {
 			Name:      "broker-core",
 			MatchedBy: "remote",
 		},
-		GlobalIndex: memory.ScopeIndex{
+		GlobalIndex: &memory.ScopeIndex{
 			Pinned: []memory.IndexItem{
 				{ID: uuid.New(), Category: "config", Title: "Global Rule", Summary: "Always verify before merge", UpdatedAt: now},
 			},
@@ -179,7 +228,7 @@ func TestCompactIndexAndSummarySerialization(t *testing.T) {
 	projResp := memory.DiscoverResponse{
 		ProjectContext: "ctx_token",
 		Mode:           "project",
-		GlobalIndex: memory.ScopeIndex{
+		GlobalIndex: &memory.ScopeIndex{
 			Pinned:        []memory.IndexItem{},
 			CategoryStats: map[string]int{},
 			Recent:        []memory.IndexItem{},

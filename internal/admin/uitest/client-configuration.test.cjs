@@ -337,11 +337,11 @@ test('closing configuration finds the replacement key action when a refresh remo
   assert.equal(h.document.activeElement, replacement);
 });
 
-test('memory instruction snippet covers index fields, truncated pagination, and global_only mode in zh-CN and en', () => {
+test('memory instruction snippet covers index fields, truncated pagination, global_only mode, and the short session start in zh-CN and en', () => {
   for (const language of ['zh-CN', 'en']) {
     const h = harness({ tokens: [token('A')], language });
     const snippet = h.context.getMemoryInstructionSnippet();
-    for (const tokenText of ['`global_index`', '`project_index`', '`summary`', '`total_count`', '`truncated`', '`"limit": 100`', '`next_cursor`', '`global_only`', '`"scopes": ["global"]`', '`memory_read`']) {
+    for (const tokenText of ['`global_index`', '`project_index`', '`summary`', '`total_count`', '`truncated`', '`"limit": 100`', '`next_cursor`', '`global_only`', '`"scopes": ["global"]`', '`memory_read`', '`include_pinned_content: true`', '`pinned_truncated`', '`skip_global_index: true`', '`memory_ids`', '`omit_summary: true`', '`target_project_name`']) {
       assert.ok(snippet.includes(tokenText), `expected ${tokenText} in ${language} snippet`);
     }
     if (language === 'en') {

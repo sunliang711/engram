@@ -597,7 +597,7 @@ func (s *Service) loadRelatedProjects(ctx context.Context, tenantID, principalID
 		related[i].PinnedTotalCount = stats.pinned
 
 		if pinnedLimit > 0 {
-			pinned, err := queryIndexItems(ctx, tx, scopeWhere, baseArgs, true, pinnedLimit, summaryRunes)
+			pinned, err := queryIndexItems(ctx, tx, scopeWhere, baseArgs, true, pinnedLimit, indexSummaryBody(summaryRunes))
 			if err != nil {
 				return nil, err
 			}

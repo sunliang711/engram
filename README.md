@@ -14,6 +14,7 @@ See [DESIGN.md](./DESIGN.md) for the complete technical design specification.
 - **Audit & Scheduled Tasks**: Persistent audit logging for MCP tool calls and console operations, built-in on-demand audit inspection tasks (`credential_hygiene`, `security_events`, `data_integrity`), and a PostgreSQL-backed task scheduler with a built-in expired audit log cleanup job (`audit_log_cleanup`, configurable retention and interval).
 - **Two-Tier Memory Hierarchy**: Tenant Global Memory (`scope = "global"`) and Project Memory (`scope = "project"`).
 - **Streamable HTTP MCP Transport (`/mcp`)**: Exposes 9 MCP tools (`project_register`, `memory_discover`, `memory_query`, `memory_read`, `memory_create`, `memory_update`, `memory_delete`, `memory_changes`, `memory_promote`).
+- **Short Session Start**: `memory_discover` with `include_pinned_content: true` returns the full body of every listed pinned memory in one call, and `skip_global_index: true` leaves out the global index when switching project or space. `memory_read` reads up to 20 memories at once via `memory_ids`, and `memory_query` with `omit_summary: true` lists titles without content summaries.
 - **Transactional Concurrency & Idempotency**: Optimistic locking (`expected_version`), full revision snapshots (`memory_revisions`), tenant-serialized commit-ordered change feed (`memory_events`), and `idempotency_requests`.
 - **Hybrid Search**: English FTS (`tsvector`), `pg_trgm` trigram similarity, and short Chinese keyword (`< 3` chars) `ILIKE` fallback.
 

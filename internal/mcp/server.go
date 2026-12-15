@@ -443,7 +443,11 @@ func (s *Server) dispatchToolCall(ctx context.Context, principal auth.Principal,
 	case "memory_read":
 		var req memory.ReadRequest
 		if err = memory.DecodeStrictJSON(rawArgs, &req); err == nil {
-			res, err = s.service.Read(ctx, req)
+			if len(req.MemoryIDs) > 0 {
+				res, err = s.service.ReadMany(ctx, req)
+			} else {
+				res, err = s.service.Read(ctx, req)
+			}
 		}
 	case "memory_create":
 		var req memory.CreateRequest
@@ -654,6 +658,18 @@ func (s *Server) recordToolAudit(ctx context.Context, principal auth.Principal, 
 			entry.Details["version"] = r.Memory.Version
 			entry.Details["title"] = r.Memory.Title
 		}
+	case *memory.ReadManyResponse:
+		if r != nil {
+			ids := make([]string, 0, len(r.Memories))
+			for _, m := range r.Memories {
+				ids = append(ids, m.ID.String())
+			}
+			entry.Details["memory_ids"] = ids
+			entry.Details["result_count"] = len(r.Memories)
+			if len(r.NotFound) > 0 {
+				entry.Details["not_found"] = r.NotFound
+			}
+		}
 	case *memory.WriteMemoryResponse:
 		if r != nil {
 			entry.ResourceID = r.Memory.ID.String()
@@ -723,7 +739,7 @@ func toolDefinitions() []map[string]any {
 		projectLinkDefinition(),
 		{
 			"name":        "memory_discover",
-			"description": "Resolve current repository project or explicit theme space identity and return project_context, permissions, scope indices (global_index and project_index with titles, tags, optional brief summaries, total_count, truncated flag, pinned_total_count, and pinned_truncated flag; limits are configurable in Admin System Settings—use memory_query when truncated=true, and when pinned_truncated=true list the remaining pinned memories of that scope with memory_query before relying on the pinned set), related_projects (lightweight pinned summaries of linked projects/spaces, with pinned_total_count and pinned_truncated), spaces (in global_only mode, up to the configured limit of readable non-repository spaces), and latest_cursor. Pass Git remotes and/or project_marker for repos, project_name/project_id to enter a specific space or project directly, or allow_global_only=true outside a repo.",
+			"description": "Resolve current repository project or explicit theme space identity and return project_context, permissions, scope indices (global_index and project_index with titles, tags, optional brief summaries, total_count, truncated flag, pinned_total_count, and pinned_truncated flag; limits are configurable in Admin System Settings—use memory_query when truncated=true, and when pinned_truncated=true list the remaining pinned memories of that scope with memory_query before relying on the pinned set), related_projects (lightweight pinned summaries of linked projects/spaces, with pinned_total_count and pinned_truncated), spaces (in global_only mode, up to the configured limit of readable non-repository spaces), and latest_cursor. Pass Git remotes and/or project_marker for repos, project_name/project_id to enter a specific space or project directly, or allow_global_only=true outside a repo. At session start pass include_pinned_content=true to receive the full body of every listed pinned memory in one call; when switching project or space later in the same session pass skip_global_index=true to avoid receiving the global index again.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -750,6 +766,14 @@ func toolDefinitions() []map[string]any {
 					"allow_global_only": map[string]any{
 						"type":        "boolean",
 						"description": "Set to true to allow global_only fallback (tenant global memories plus a compact summary of readable spaces) when no project identity is provided or the project is unregistered.",
+					},
+					"include_pinned_content": map[string]any{
+						"type":        "boolean",
+						"description": "Set to true to return the full Markdown body as 'content' (instead of a truncated 'summary') for every listed pinned memory of global_index and project_index, so no memory_read per pinned entry is needed. related_projects stay summaries.",
+					},
+					"skip_global_index": map[string]any{
+						"type":        "boolean",
+						"description": "Set to true to omit global_index when it was already loaded by an earlier memory_discover call in this session (e.g. when switching to another project or space).",
 					},
 					"remotes": map[string]any{
 						"type":        "array",
@@ -782,21 +806,23 @@ func toolDefinitions() []map[string]any {
 					"status":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional status filter (defaults to ['active'])."},
 					"cursor":          map[string]any{"type": "string", "description": "Pagination cursor from previous response's next_cursor."},
 					"limit":           map[string]any{"type": "integer", "description": "Maximum number of items to return."},
+					"omit_summary":    map[string]any{"type": "boolean", "description": "Set to true to leave out each item's content summary and list only titles, tags, and identifiers (useful for wide listings)."},
 				},
 				"required": []string{"project_context"},
 			},
 		},
 		{
 			"name":        "memory_read",
-			"description": "Read the full Markdown content and metadata of a specific memory (latest or historical version). Supports cross-project reading for any memory in the tenant where the caller has live read access.",
+			"description": "Read the full Markdown content and metadata of a specific memory (latest or historical version), or of up to 20 memories at once via memory_ids (latest versions; returns 'memories' in request order plus 'not_found' for IDs that are missing, deleted, or unreadable). Supports cross-project reading for any memory in the tenant where the caller has live read access.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"project_context": map[string]any{"type": "string", "description": "Token returned by memory_discover."},
-					"memory_id":       map[string]any{"type": "string", "description": "UUID of the memory to read."},
-					"version":         map[string]any{"type": "integer", "description": "Optional historical version number to read."},
+					"memory_id":       map[string]any{"type": "string", "description": "UUID of the memory to read (mutually exclusive with memory_ids)."},
+					"memory_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": memory.MaxReadManyIDs, "description": "UUIDs of up to 20 memories to read in one call (mutually exclusive with memory_id and version)."},
+					"version":         map[string]any{"type": "integer", "description": "Optional historical version number to read (single memory_id only)."},
 				},
-				"required": []string{"project_context", "memory_id"},
+				"required": []string{"project_context"},
 			},
 		},
 		{

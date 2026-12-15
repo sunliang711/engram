@@ -203,12 +203,16 @@ func (s *Service) Discover(ctx context.Context, req DiscoverRequest) (*DiscoverR
 		return nil, err
 	}
 
-	globalIdx := ScopeIndex{Pinned: []IndexItem{}, CategoryStats: map[string]int{}, Recent: []IndexItem{}}
-	// Do not expose global titles, categories, or pinned content to project-only members.
-	if auth.CanReadGlobal(p.TenantRole) {
-		globalIdx, err = s.buildScopeIndex(ctx, p.TenantID, "global", nil, indexSettings)
-		if err != nil {
-			return nil, err
+	var globalIdx *ScopeIndex
+	if !req.SkipGlobalIndex {
+		globalIdx = &ScopeIndex{Pinned: []IndexItem{}, CategoryStats: map[string]int{}, Recent: []IndexItem{}}
+		// Do not expose global titles, categories, or pinned content to project-only members.
+		if auth.CanReadGlobal(p.TenantRole) {
+			idx, err := s.buildScopeIndex(ctx, p.TenantID, "global", nil, indexSettings, req.IncludePinnedContent)
+			if err != nil {
+				return nil, err
+			}
+			globalIdx = &idx
 		}
 	}
 
@@ -216,7 +220,7 @@ func (s *Service) Discover(ctx context.Context, req DiscoverRequest) (*DiscoverR
 	var relatedProjects []RelatedProjectIndex
 	var availableSpaces *SpaceDirectorySummary
 	if mode == auth.ModeProject && projIDPtr != nil {
-		idx, err := s.buildScopeIndex(ctx, p.TenantID, "project", projIDPtr, indexSettings)
+		idx, err := s.buildScopeIndex(ctx, p.TenantID, "project", projIDPtr, indexSettings, req.IncludePinnedContent)
 		if err != nil {
 			return nil, err
 		}
@@ -309,7 +313,9 @@ func resolveScopeIndexLimits(scope string, settings IndexSettings) (pinnedLimit,
 	return pinnedLimit, recentLimit, summaryRunes
 }
 
-func (s *Service) buildScopeIndex(ctx context.Context, tenantID uuid.UUID, scope string, projectID *uuid.UUID, settings IndexSettings) (ScopeIndex, error) {
+// buildScopeIndex reads one scope's discover catalog in a single snapshot. pinnedContent
+// replaces the summaries of the listed pinned entries with their full bodies.
+func (s *Service) buildScopeIndex(ctx context.Context, tenantID uuid.UUID, scope string, projectID *uuid.UUID, settings IndexSettings, pinnedContent bool) (ScopeIndex, error) {
 	idx := ScopeIndex{
 		Pinned:        []IndexItem{},
 		CategoryStats: map[string]int{},
@@ -341,7 +347,11 @@ func (s *Service) buildScopeIndex(ctx context.Context, tenantID uuid.UUID, scope
 	idx.PinnedTotalCount = stats.pinned
 
 	// 2. Pinned items
-	pinned, err := queryIndexItems(ctx, tx, scopeWhere, baseArgs, true, pinnedLimit, summaryRunes)
+	pinnedBody := indexSummaryBody(summaryRunes)
+	if pinnedContent {
+		pinnedBody = indexBody{full: true}
+	}
+	pinned, err := queryIndexItems(ctx, tx, scopeWhere, baseArgs, true, pinnedLimit, pinnedBody)
 	if err != nil {
 		return idx, err
 	}
@@ -349,7 +359,7 @@ func (s *Service) buildScopeIndex(ctx context.Context, tenantID uuid.UUID, scope
 	idx.PinnedTruncated = len(idx.Pinned) < idx.PinnedTotalCount
 
 	// 3. Recent non-pinned items
-	recent, err := queryIndexItems(ctx, tx, scopeWhere, baseArgs, false, recentLimit, summaryRunes)
+	recent, err := queryIndexItems(ctx, tx, scopeWhere, baseArgs, false, recentLimit, indexSummaryBody(summaryRunes))
 	if err != nil {
 		return idx, err
 	}
@@ -394,12 +404,26 @@ func queryIndexStats(ctx context.Context, tx pgx.Tx, scopeWhere string, baseArgs
 	return stats, nil
 }
 
-func queryIndexItems(ctx context.Context, tx pgx.Tx, scopeWhere string, baseArgs []any, pinned bool, limit, summaryRunes int) ([]IndexItem, error) {
+// indexBody selects what an index item carries of its memory's body: nothing, a summary of
+// at most summaryRunes runes, or the full Markdown.
+type indexBody struct {
+	summaryRunes int
+	full         bool
+}
+
+func indexSummaryBody(summaryRunes int) indexBody {
+	return indexBody{summaryRunes: summaryRunes}
+}
+
+func queryIndexItems(ctx context.Context, tx pgx.Tx, scopeWhere string, baseArgs []any, pinned bool, limit int, body indexBody) ([]IndexItem, error) {
 	pinnedPlaceholder := fmt.Sprintf("$%d", len(baseArgs)+1)
 	limitPlaceholder := fmt.Sprintf("$%d", len(baseArgs)+2)
 	contentExpr := "''"
 	args := append(append([]any{}, baseArgs...), pinned, limit)
-	if summaryRunes > 0 {
+	switch {
+	case body.full:
+		contentExpr = "content_md"
+	case body.summaryRunes > 0:
 		contentPlaceholder := fmt.Sprintf("$%d", len(baseArgs)+3)
 		contentExpr = fmt.Sprintf("left(content_md, %s)", contentPlaceholder)
 		args = append(args, indexContentMaxChars)
@@ -420,7 +444,7 @@ func queryIndexItems(ctx context.Context, tx pgx.Tx, scopeWhere string, baseArgs
 
 	items := []IndexItem{}
 	for rows.Next() {
-		item, err := scanIndexItem(rows, summaryRunes)
+		item, err := scanIndexItem(rows, body)
 		if err != nil {
 			return nil, err
 		}
@@ -671,15 +695,19 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 	limitPlaceholder := addArg(limit + 1)
 	offsetPlaceholder := addArg(sqlOffset)
 
+	contentCol := "m.content_md"
+	if req.OmitSummary {
+		contentCol = "''"
+	}
 	sqlStr := fmt.Sprintf(`
 		SELECT m.id, m.scope, m.project_id, COALESCE(p.name, ''), COALESCE(p.kind, ''),
-		       m.category, m.title, m.content_md, m.tags, m.is_pinned, m.status, m.version, m.updated_at
+		       m.category, m.title, %s, m.tags, m.is_pinned, m.status, m.version, m.updated_at
 		FROM memories m
 		LEFT JOIN projects p ON p.id = m.project_id
 		WHERE %s
 		ORDER BY %s
 		LIMIT %s OFFSET %s
-	`, strings.Join(where, " AND "), orderBy, limitPlaceholder, offsetPlaceholder)
+	`, contentCol, strings.Join(where, " AND "), orderBy, limitPlaceholder, offsetPlaceholder)
 
 	rows, err := s.pool.Query(ctx, sqlStr, args...)
 	if err != nil {
@@ -689,7 +717,7 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 
 	items := make([]MemorySummary, 0, limit)
 	for rows.Next() {
-		sum, err := scanMemorySummary(rows, q)
+		sum, err := scanMemorySummary(rows, q, req.OmitSummary)
 		if err != nil {
 			return nil, err
 		}
@@ -734,23 +762,17 @@ func (s *Service) Read(ctx context.Context, req ReadRequest) (*ReadResponse, err
 	if err != nil {
 		return nil, err
 	}
+	if len(req.MemoryIDs) > 0 {
+		return nil, apperror.New(apperror.CodeInvalidArgument, "memory_ids is answered by a batch read; use ReadMany")
+	}
 	memID, err := uuid.Parse(strings.TrimSpace(req.MemoryID))
 	if err != nil {
 		return nil, apperror.New(apperror.CodeInvalidArgument, "invalid memory_id uuid")
 	}
 
-	detail, err := s.loadMemoryByID(ctx, s.pool, access.principal.TenantID, memID)
+	detail, err := s.loadReadableMemory(ctx, access, memID)
 	if err != nil {
 		return nil, err
-	}
-
-	// Anti-probing check: allow reading any memory in the tenant for which caller has live read permission.
-	canRead, err := s.canReadMemoryAuthorized(ctx, s.pool, access, detail)
-	if err != nil {
-		return nil, err
-	}
-	if !canRead {
-		return nil, apperror.New(apperror.CodeMemoryNotFound, "memory not found")
 	}
 
 	if req.Version != nil {
@@ -2637,7 +2659,7 @@ func (s *Service) getLatestCursor(ctx context.Context, tenantID uuid.UUID, proje
 	return s.signer.SignCursor(tenantID, projectID, rev)
 }
 
-func scanIndexItem(rows pgx.Rows, summaryRunes int) (IndexItem, error) {
+func scanIndexItem(rows pgx.Rows, body indexBody) (IndexItem, error) {
 	var (
 		item    IndexItem
 		content string
@@ -2653,13 +2675,17 @@ func scanIndexItem(rows pgx.Rows, summaryRunes int) (IndexItem, error) {
 	if err != nil {
 		return item, apperror.Wrap(apperror.CodeInternalError, "scan index item", err)
 	}
-	if summaryRunes > 0 {
-		item.Summary = summarizeContent(content, "", summaryRunes)
+	switch {
+	case body.full:
+		item.Content = content
+	case body.summaryRunes > 0:
+		item.Summary = summarizeContent(content, "", body.summaryRunes)
 	}
 	return item, nil
 }
 
-func scanMemorySummary(rows pgx.Rows, query string) (MemorySummary, error) {
+// scanMemorySummary scans one memory_query row; omitSummary leaves Summary empty.
+func scanMemorySummary(rows pgx.Rows, query string, omitSummary bool) (MemorySummary, error) {
 	var (
 		sum     MemorySummary
 		content string
@@ -2682,7 +2708,9 @@ func scanMemorySummary(rows pgx.Rows, query string) (MemorySummary, error) {
 	if err != nil {
 		return sum, apperror.Wrap(apperror.CodeInternalError, "scan memory summary", err)
 	}
-	sum.Summary = summarizeContent(content, query, 220)
+	if !omitSummary {
+		sum.Summary = summarizeContent(content, query, 220)
+	}
 	return sum, nil
 }
 

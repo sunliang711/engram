@@ -202,7 +202,11 @@ Tool 名只使用 ASCII 字母、数字和下划线，并控制在 64 个字符�
 - 当前变更游标 `latest_cursor`。
 - 当前客户端权限。
 
-`memory_discover` 只返回置顶知识、分类统计和有限数量的最近条目，不返回完整知识库。
+`memory_discover` 只返回置顶知识、分类统计和有限数量的最近条目，不返回完整知识库。索引条目默认只带截断后的 `summary`。
+
+会话开局可传 `include_pinned_content: true`：Global Memory 与 Project Memory 索引中列出的每条置顶记忆改为携带完整 Markdown 正文 `content`，不再携带 `summary`，一次调用即可读完全部置顶规范；最近条目和关联项目的置顶摘要不受影响。置顶条数仍受置顶上限约束，`pinned_truncated` 为 `true` 时其余置顶需另行查询。
+
+同一会话切换到其他项目或空间时可传 `skip_global_index: true`，响应省略 `global_index`，避免重复返回已读过的全局索引。
 
 ### 7.2 `memory_query`
 
@@ -220,7 +224,7 @@ Tool 名只使用 ASCII 字母、数字和下划线，并控制在 64 个字符�
 }
 ```
 
-`memory_query` 的 `query` 为空时表示分页列举索引。响应默认只返回元数据和内容摘要。
+`memory_query` 的 `query` 为空时表示分页列举索引。响应默认只返回元数据和内容摘要；传 `omit_summary: true` 时省略内容摘要，只返回标题、标签等元数据，适合大范围列目录。
 
 ### 写入时的 Agent 名称
 
@@ -241,6 +245,17 @@ Tool 名只使用 ASCII 字母、数字和下划线，并控制在 64 个字符�
 ```
 
 默认读取最新版本，也可以读取指定历史版本。
+
+批量读取时以 `memory_ids` 代替 `memory_id`，一次最多 20 个，只读取最新版本，不能与 `memory_id` 或 `version` 同时使用：
+
+```json
+{
+  "project_context": "ctx_xxx",
+  "memory_ids": ["mem_a", "mem_b"]
+}
+```
+
+响应的 `memories` 按请求顺序列出可读记忆，重复 ID 只返回一次；不存在、已删除或无读取权限的 ID 一并列入 `not_found`，三种情况不作区分，避免借此探测无权访问的记忆。
 
 ### 7.4 `memory_create`
 

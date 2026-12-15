@@ -41,11 +41,14 @@ type PermissionsInfo struct {
 	CanMaintainProject bool   `json:"can_maintain_project"`
 }
 
+// IndexItem is one catalog entry of a discover index. Content carries the full Markdown body
+// instead of Summary only for pinned entries of a discover call with include_pinned_content.
 type IndexItem struct {
 	ID        uuid.UUID `json:"id"`
 	Category  string    `json:"category"`
 	Title     string    `json:"title"`
 	Summary   string    `json:"summary,omitempty"`
+	Content   string    `json:"content,omitempty"`
 	Tags      []string  `json:"tags,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -58,7 +61,7 @@ type MemorySummary struct {
 	ProjectKind string     `json:"project_kind,omitempty"`
 	Category    string     `json:"category"`
 	Title       string     `json:"title"`
-	Summary     string     `json:"summary"`
+	Summary     string     `json:"summary,omitempty"`
 	Tags        []string   `json:"tags,omitempty"`
 	IsPinned    bool       `json:"is_pinned,omitempty"`
 	Status      string     `json:"status"`
@@ -146,6 +149,12 @@ type DiscoverRequest struct {
 	Remotes         []project.RemoteInput `json:"remotes"`
 	WorkspacePath   string                `json:"workspace_path"`
 	AllowGlobalOnly bool                  `json:"allow_global_only"`
+	// IncludePinnedContent returns the full body of every listed pinned memory of the global
+	// and project indices, so a session start needs no memory_read per pinned entry.
+	IncludePinnedContent bool `json:"include_pinned_content"`
+	// SkipGlobalIndex omits global_index, for a caller that already holds it from an earlier
+	// discover call in the same session and is only switching project or space.
+	SkipGlobalIndex bool `json:"skip_global_index"`
 }
 
 type DiscoverResponse struct {
@@ -153,7 +162,7 @@ type DiscoverResponse struct {
 	Mode            string                   `json:"mode"`
 	Project         *project.ResolvedProject `json:"project,omitempty"`
 	Permissions     PermissionsInfo          `json:"permissions"`
-	GlobalIndex     ScopeIndex               `json:"global_index"`
+	GlobalIndex     *ScopeIndex              `json:"global_index,omitempty"`
 	ProjectIndex    *ScopeIndex              `json:"project_index,omitempty"`
 	RelatedProjects []RelatedProjectIndex    `json:"related_projects,omitempty"`
 	Spaces          *SpaceDirectorySummary   `json:"spaces,omitempty"`
@@ -172,6 +181,9 @@ type QueryRequest struct {
 	Status         []string `json:"status"`
 	Cursor         *string  `json:"cursor"`
 	Limit          int      `json:"limit"`
+	// OmitSummary leaves out each item's content summary, so a wide listing carries only
+	// titles, tags, and identifiers.
+	OmitSummary bool `json:"omit_summary"`
 }
 
 type QueryResponse struct {
@@ -181,15 +193,31 @@ type QueryResponse struct {
 }
 
 // 7.3 memory_read
+//
+// MemoryIDs reads several latest versions in one call and is mutually exclusive with
+// MemoryID and Version; the server answers it with ReadManyResponse.
 type ReadRequest struct {
-	ProjectContext string `json:"project_context"`
-	MemoryID       string `json:"memory_id"`
-	Version        *int64 `json:"version"`
+	ProjectContext string   `json:"project_context"`
+	MemoryID       string   `json:"memory_id"`
+	MemoryIDs      []string `json:"memory_ids"`
+	Version        *int64   `json:"version"`
 }
 
 type ReadResponse struct {
 	Memory       MemoryDetail `json:"memory"`
 	LatestCursor string       `json:"latest_cursor"`
+}
+
+// MaxReadManyIDs bounds one batch memory_read.
+const MaxReadManyIDs = 20
+
+// ReadManyResponse lists the readable memories in request order. NotFound holds every
+// requested ID that does not exist, is deleted, or is not readable by the caller, without
+// telling these cases apart.
+type ReadManyResponse struct {
+	Memories     []MemoryDetail `json:"memories"`
+	NotFound     []string       `json:"not_found,omitempty"`
+	LatestCursor string         `json:"latest_cursor"`
 }
 
 // 7.4 memory_create
