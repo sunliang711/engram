@@ -79,37 +79,25 @@ func (r *Resolver) Resolve(ctx context.Context, tenantID uuid.UUID, in DiscoverI
 		if err != nil {
 			return nil, apperror.New(apperror.CodeInvalidArgument, "invalid project_id uuid")
 		}
-		var p ResolvedProject
-		err = r.pool.QueryRow(ctx, `
-			SELECT id, tenant_id, name, kind, description, marker
-			FROM projects
-			WHERE tenant_id = $1 AND id = $2 AND status = 'active'
-		`, tenantID, pid).Scan(&p.ID, &p.TenantID, &p.Name, &p.Kind, &p.Description, &p.Marker)
+		p, err := FindActiveByID(ctx, r.pool, tenantID, pid)
 		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, apperror.New(apperror.CodeProjectNotRegistered, "project or space is not registered")
-			}
-			return nil, apperror.Wrap(apperror.CodeInternalError, "query project by id", err)
+			return nil, err
 		}
-		p.MatchedBy = "id"
-		return &p, nil
+		if p == nil {
+			return nil, apperror.New(apperror.CodeProjectNotRegistered, "project or space is not registered")
+		}
+		return p, nil
 	}
 
 	if explicitName != "" {
-		var p ResolvedProject
-		err := r.pool.QueryRow(ctx, `
-			SELECT id, tenant_id, name, kind, description, marker
-			FROM projects
-			WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND status = 'active'
-		`, tenantID, explicitName).Scan(&p.ID, &p.TenantID, &p.Name, &p.Kind, &p.Description, &p.Marker)
+		p, err := FindActiveByName(ctx, r.pool, tenantID, explicitName)
 		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, apperror.New(apperror.CodeProjectNotRegistered, "project or space is not registered")
-			}
-			return nil, apperror.Wrap(apperror.CodeInternalError, "query project by name", err)
+			return nil, err
 		}
-		p.MatchedBy = "name"
-		return &p, nil
+		if p == nil {
+			return nil, apperror.New(apperror.CodeProjectNotRegistered, "project or space is not registered")
+		}
+		return p, nil
 	}
 
 	wsPath, err := NormalizeRelPath(in.WorkspacePath)

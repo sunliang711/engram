@@ -19,7 +19,7 @@ import (
 
 const (
 	maxRegistrationRemotes = 32
-	maxProjectNameChars    = 200
+	maxProjectNameChars    = project.MaxNameRunes
 )
 
 // RegisterProjectRequest identifies an unregistered repository or new theme space inside the authenticated tenant.
@@ -114,7 +114,7 @@ func (s *Service) RegisterProject(ctx context.Context, req RegisterProjectReques
 		var exists bool
 		err := tx.QueryRow(ctx, `
 			SELECT EXISTS (
-				SELECT 1 FROM projects WHERE tenant_id = $1 AND (lower(btrim(name)) = lower(btrim($2)) OR ($3::uuid IS NOT NULL AND marker = $3))
+				SELECT 1 FROM projects WHERE tenant_id = $1 AND (`+project.NameMatchSQL("name", "$2")+` OR ($3::uuid IS NOT NULL AND marker = $3))
 				UNION ALL
 				SELECT 1 FROM project_repositories
 				WHERE tenant_id = $1 AND canonical_remote = ANY($4::text[])

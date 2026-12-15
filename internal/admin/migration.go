@@ -926,10 +926,23 @@ func (h *Handler) importSnapshotPayload(ctx context.Context, p SnapshotPayload, 
 		if kind != project.KindRepository && kind != project.KindSpace {
 			kind = project.KindRepository
 		}
+		// Snapshots taken before tenant names became case-insensitively unique may hold colliding
+		// active names; projects are exported oldest first, so the oldest keeps its name and later
+		// ones are disambiguated the same way schema migration 017 does.
+		name := proj.Name
+		if proj.Status == "active" {
+			taken, err := project.ActiveNameTaken(ctx, tx, proj.TenantID, name, uuid.Nil)
+			if err != nil {
+				return counts, err
+			}
+			if taken {
+				name = project.DisambiguatedName(name, proj.ID)
+			}
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO projects (id, tenant_id, name, kind, description, marker, status, created_at, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		`, proj.ID, proj.TenantID, proj.Name, kind, proj.Description, proj.Marker, proj.Status, proj.CreatedAt, proj.UpdatedAt); err != nil {
+		`, proj.ID, proj.TenantID, name, kind, proj.Description, proj.Marker, proj.Status, proj.CreatedAt, proj.UpdatedAt); err != nil {
 			return counts, apperror.Wrap(apperror.CodeInvalidArgument, "restore project "+proj.ID.String(), err)
 		}
 	}
@@ -1754,7 +1767,7 @@ func resolveKnowledgeProjects(
 		if targetPID == uuid.Nil {
 			qErr := tx.QueryRow(ctx, `
 				SELECT id FROM projects
-				WHERE tenant_id = $1 AND name = $2
+				WHERE tenant_id = $1 AND `+project.NameMatchSQL("name", "$2")+`
 				ORDER BY (status = 'active') DESC, created_at ASC, id ASC
 				LIMIT 1
 			`, targetTID, proj.Name).Scan(&targetPID)

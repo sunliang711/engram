@@ -750,25 +750,14 @@ func (h *Handler) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// findActiveProjectByName returns the oldest active project with the given name in a tenant,
+// findActiveProjectByName returns the active project with the given name in a tenant,
 // or uuid.Nil when none exists.
-func findActiveProjectByName(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, tenantID uuid.UUID, name string) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := q.QueryRow(ctx, `
-		SELECT id FROM projects
-		WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND status = 'active'
-		ORDER BY created_at ASC, id ASC
-		LIMIT 1
-	`, tenantID, name).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, nil
+func findActiveProjectByName(ctx context.Context, q project.RowQuerier, tenantID uuid.UUID, name string) (uuid.UUID, error) {
+	p, err := project.FindActiveByName(ctx, q, tenantID, name)
+	if err != nil || p == nil {
+		return uuid.Nil, err
 	}
-	if err != nil {
-		return uuid.Nil, apperror.Wrap(apperror.CodeInternalError, "query project by name", err)
-	}
-	return id, nil
+	return p.ID, nil
 }
 
 func (h *Handler) handleTenants(w http.ResponseWriter, r *http.Request) {
@@ -1716,9 +1705,9 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 		finalName := oldName
 		if newName != nil {
 			finalName = *newName
-			var dup bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND status = 'active' AND id <> $3)`, tid, finalName, pid).Scan(&dup); err != nil {
-				writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "check duplicate project name", err))
+			dup, err := project.ActiveNameTaken(ctx, tx, tid, finalName, pid)
+			if err != nil {
+				writeJSONError(w, err)
 				return
 			}
 			if dup {

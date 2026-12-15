@@ -358,15 +358,9 @@ func (s *Service) UpdateProject(ctx context.Context, req UpdateProjectRequest) (
 		updatedName := current.Name
 		if newName != nil {
 			updatedName = *newName
-			var dup bool
-			err := tx.QueryRow(ctx, `
-				SELECT EXISTS (
-					SELECT 1 FROM projects
-					WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND id <> $3
-				)
-			`, access.principal.TenantID, updatedName, projID).Scan(&dup)
+			dup, err := project.ActiveNameTaken(ctx, tx, access.principal.TenantID, updatedName, projID)
 			if err != nil {
-				return apperror.Wrap(apperror.CodeInternalError, "check duplicate project name", err)
+				return err
 			}
 			if dup {
 				return apperror.New(apperror.CodeProjectExists, "another project or space in this tenant already uses that name")
@@ -696,36 +690,26 @@ func (s *Service) loadAvailableSpaces(ctx context.Context, tenantID, principalID
 
 // resolveActiveProjectInTx looks up an active project/space within tenantID by ID or case-insensitive name.
 func resolveActiveProjectInTx(ctx context.Context, q rowQuerier, tenantID uuid.UUID, rawID, rawName string) (*project.ResolvedProject, error) {
-	idStr := strings.TrimSpace(rawID)
-	nameStr := strings.TrimSpace(rawName)
-	var p project.ResolvedProject
-	var err error
-	if idStr != "" {
+	var (
+		p   *project.ResolvedProject
+		err error
+	)
+	if idStr := strings.TrimSpace(rawID); idStr != "" {
 		pid, parseErr := uuid.Parse(idStr)
 		if parseErr != nil {
 			return nil, apperror.New(apperror.CodeInvalidArgument, "invalid target_project_id uuid")
 		}
-		err = q.QueryRow(ctx, `
-			SELECT id, tenant_id, name, kind, description, marker
-			FROM projects
-			WHERE tenant_id = $1 AND id = $2 AND status = 'active'
-		`, tenantID, pid).Scan(&p.ID, &p.TenantID, &p.Name, &p.Kind, &p.Description, &p.Marker)
-		p.MatchedBy = "id"
+		p, err = project.FindActiveByID(ctx, q, tenantID, pid)
 	} else {
-		err = q.QueryRow(ctx, `
-			SELECT id, tenant_id, name, kind, description, marker
-			FROM projects
-			WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND status = 'active'
-		`, tenantID, nameStr).Scan(&p.ID, &p.TenantID, &p.Name, &p.Kind, &p.Description, &p.Marker)
-		p.MatchedBy = "name"
+		p, err = project.FindActiveByName(ctx, q, tenantID, rawName)
 	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, apperror.New(apperror.CodeProjectNotRegistered, "target project or space not found")
-		}
-		return nil, apperror.Wrap(apperror.CodeInternalError, "resolve target project", err)
+		return nil, err
 	}
-	return &p, nil
+	if p == nil {
+		return nil, apperror.New(apperror.CodeProjectNotRegistered, "target project or space not found")
+	}
+	return p, nil
 }
 
 // getProjectRoleInTx checks live project membership inside an active transaction.

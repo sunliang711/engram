@@ -20,6 +20,25 @@ BEGIN
     END IF;
 END $$;
 
+-- Active project names are unique per tenant, compared case-insensitively with surrounding
+-- whitespace ignored. Names that collide under this rule keep the oldest project's name; the
+-- others get the first 8 characters of their ID appended (the same rule the application uses
+-- when importing colliding names), shortened so the result stays within 200 characters.
+WITH ranked AS (
+    SELECT id,
+           row_number() OVER (
+               PARTITION BY tenant_id, lower(btrim(name))
+               ORDER BY created_at ASC, id ASC
+           ) AS rn
+    FROM projects
+    WHERE status = 'active'
+)
+UPDATE projects p
+SET name = left(btrim(p.name), 189) || ' (' || left(p.id::text, 8) || ')',
+    updated_at = now()
+FROM ranked r
+WHERE p.id = r.id AND r.rn > 1;
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_tenant_active_name_lower
     ON projects (tenant_id, lower(btrim(name)))
     WHERE status = 'active';
