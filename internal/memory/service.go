@@ -430,7 +430,8 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 	if len(req.ProjectIDs) > 0 && projectScope != "current" {
 		return nil, apperror.New(apperror.CodeInvalidArgument, "project_ids cannot be combined with project_scope='related' or 'all_readable'")
 	}
-	explicitCrossProject := len(req.ProjectIDs) > 0 || projectScope == "all_readable"
+	// project_ids and a non-default project_scope only select project containers, so they need project scope.
+	projectSelectionRequested := len(req.ProjectIDs) > 0 || projectScope != "current"
 
 	scopes := req.Scopes
 	if len(scopes) == 0 {
@@ -438,7 +439,7 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 		if access.perms.CanReadGlobal {
 			scopes = append(scopes, "global")
 		}
-		if explicitCrossProject || (access.claims.Mode == auth.ModeProject && access.perms.CanReadProject) {
+		if projectSelectionRequested || (access.claims.Mode == auth.ModeProject && access.perms.CanReadProject) {
 			scopes = append(scopes, "project")
 		}
 		if len(scopes) == 0 {
@@ -456,13 +457,17 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 			}
 			includeGlobal = true
 		case "project":
-			if !explicitCrossProject && (access.claims.Mode != auth.ModeProject || access.claims.ProjectID == nil || !access.perms.CanReadProject) {
+			// Explicit project selections are authorized per container by resolveQueryProjectIDs.
+			if !projectSelectionRequested && (access.claims.Mode != auth.ModeProject || access.claims.ProjectID == nil || !access.perms.CanReadProject) {
 				return nil, apperror.New(apperror.CodeUnauthorized, "no permission to read project memory")
 			}
 			includeProject = true
 		default:
 			return nil, apperror.New(apperror.CodeInvalidArgument, "invalid scope in scopes")
 		}
+	}
+	if projectSelectionRequested && !includeProject {
+		return nil, apperror.New(apperror.CodeInvalidArgument, "project_ids and project_scope require 'project' in scopes")
 	}
 
 	var targetProjectIDs []uuid.UUID

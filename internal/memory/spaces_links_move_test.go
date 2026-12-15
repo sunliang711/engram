@@ -332,6 +332,41 @@ func TestSpacesLinksCrossProjectAndMove(t *testing.T) {
 	})
 	assertAppErrorCode(t, err, apperror.CodeUnauthorized)
 
+	// Project selections are rejected rather than silently ignored when scopes exclude 'project'.
+	_, err = env.svc.Query(ctx, memory.QueryRequest{
+		ProjectContext: globalDisc.ProjectContext,
+		Scopes:         []string{"global"},
+		ProjectIDs:     []string{infraReg.Project.ID.String()},
+	})
+	assertAppErrorCode(t, err, apperror.CodeInvalidArgument)
+	_, err = env.svc.Query(ctx, memory.QueryRequest{
+		ProjectContext: repoDiscLinked.ProjectContext,
+		Scopes:         []string{"global"},
+		ProjectScope:   "related",
+	})
+	assertAppErrorCode(t, err, apperror.CodeInvalidArgument)
+
+	// Default scopes with explicit project_ids search those projects even from global_only mode.
+	idsQ, err := env.svc.Query(ctx, memory.QueryRequest{
+		ProjectContext: globalDisc.ProjectContext,
+		ProjectIDs:     []string{infraReg.Project.ID.String()},
+	})
+	if err != nil {
+		t.Fatalf("query explicit project_ids with default scopes: %v", err)
+	}
+	for _, item := range idsQ.Items {
+		if item.Scope == "project" && (item.ProjectID == nil || *item.ProjectID != infraReg.Project.ID) {
+			t.Fatalf("project_ids query returned memory from another project: %+v", item)
+		}
+	}
+
+	// project_scope='related' needs a discovered project context.
+	_, err = env.svc.Query(ctx, memory.QueryRequest{
+		ProjectContext: globalDisc.ProjectContext,
+		ProjectScope:   "related",
+	})
+	assertAppErrorCode(t, err, apperror.CodeUnauthorized)
+
 	// Cross-project memory_read works for readable project, returns MEMORY_NOT_FOUND for unauthorized project.
 	readOps, err := env.svc.Read(ctx, memory.ReadRequest{
 		ProjectContext: repoDiscLinked.ProjectContext,
