@@ -1414,39 +1414,44 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 
-		memStatRows, err := h.pool.Query(ctx, `
-			SELECT project_id, count(*)::int, max(updated_at)
-			FROM memories
-			WHERE project_id IS NOT NULL AND deleted_at IS NULL
-			GROUP BY project_id
-		`)
-		if err == nil {
-			defer memStatRows.Close()
-			for memStatRows.Next() {
-				var pid uuid.UUID
-				var cnt int
-				var lastAt *time.Time
-				if err := memStatRows.Scan(&pid, &cnt, &lastAt); err == nil {
+		// Each detail query fails the whole listing rather than silently returning partial data.
+		var (
+			pid, rid, prinID, dstID uuid.UUID
+			cnt                     int
+			lastAt                  *time.Time
+			canon, ws, dName, role  string
+			dstName, dstKind, note  string
+			primary                 bool
+			updAt                   time.Time
+		)
+		detailQueries := []struct {
+			sql   string
+			scans []any
+			apply func()
+			what  string
+		}{
+			{
+				sql: `
+					SELECT project_id, count(*)::int, max(updated_at)
+					FROM memories
+					WHERE project_id IS NOT NULL AND deleted_at IS NULL
+					GROUP BY project_id`,
+				scans: []any{&pid, &cnt, &lastAt},
+				apply: func() {
 					if p, ok := byID[pid]; ok {
 						p.MemoriesCount = cnt
 						p.LastMemoryAt = lastAt
 					}
-				}
-			}
-		}
-
-		repoRows, err := h.pool.Query(ctx, `
-			SELECT id, project_id, canonical_remote, workspace_path, is_primary
-			FROM project_repositories
-			ORDER BY is_primary DESC, created_at ASC
-		`)
-		if err == nil {
-			defer repoRows.Close()
-			for repoRows.Next() {
-				var rid, pid uuid.UUID
-				var canon, ws string
-				var primary bool
-				if err := repoRows.Scan(&rid, &pid, &canon, &ws, &primary); err == nil {
+				},
+				what: "project memory stats",
+			},
+			{
+				sql: `
+					SELECT id, project_id, canonical_remote, workspace_path, is_primary
+					FROM project_repositories
+					ORDER BY is_primary DESC, created_at ASC`,
+				scans: []any{&rid, &pid, &canon, &ws, &primary},
+				apply: func() {
 					if p, ok := byID[pid]; ok {
 						p.Repositories = append(p.Repositories, map[string]any{
 							"id":               rid,
@@ -1455,21 +1460,16 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 							"is_primary":       primary,
 						})
 					}
-				}
-			}
-		}
-
-		memRows, err := h.pool.Query(ctx, `
-			SELECT pm.project_id, pm.principal_id, pr.display_name, pm.role
-			FROM project_members pm
-			JOIN principals pr ON pr.id = pm.principal_id
-		`)
-		if err == nil {
-			defer memRows.Close()
-			for memRows.Next() {
-				var pid, prinID uuid.UUID
-				var dName, role string
-				if err := memRows.Scan(&pid, &prinID, &dName, &role); err == nil {
+				},
+				what: "project repositories",
+			},
+			{
+				sql: `
+					SELECT pm.project_id, pm.principal_id, pr.display_name, pm.role
+					FROM project_members pm
+					JOIN principals pr ON pr.id = pm.principal_id`,
+				scans: []any{&pid, &prinID, &dName, &role},
+				apply: func() {
 					if p, ok := byID[pid]; ok {
 						p.Members = append(p.Members, map[string]any{
 							"principal_id": prinID,
@@ -1477,24 +1477,18 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 							"role":         role,
 						})
 					}
-				}
-			}
-		}
-
-		linkRows, err := h.pool.Query(ctx, `
-			SELECT pl.source_project_id, pl.target_project_id, tp.name, tp.kind, pl.relation_note, pl.updated_at
-			FROM project_links pl
-			JOIN projects tp ON tp.id = pl.target_project_id
-			ORDER BY tp.name ASC, tp.id ASC
-		`)
-		if err == nil {
-			defer linkRows.Close()
-			for linkRows.Next() {
-				var srcID, dstID uuid.UUID
-				var dstName, dstKind, note string
-				var updAt time.Time
-				if err := linkRows.Scan(&srcID, &dstID, &dstName, &dstKind, &note, &updAt); err == nil {
-					if p, ok := byID[srcID]; ok {
+				},
+				what: "project members",
+			},
+			{
+				sql: `
+					SELECT pl.source_project_id, pl.target_project_id, tp.name, tp.kind, pl.relation_note, pl.updated_at
+					FROM project_links pl
+					JOIN projects tp ON tp.id = pl.target_project_id
+					ORDER BY tp.name ASC, tp.id ASC`,
+				scans: []any{&pid, &dstID, &dstName, &dstKind, &note, &updAt},
+				apply: func() {
+					if p, ok := byID[pid]; ok {
 						p.Links = append(p.Links, map[string]any{
 							"target_project_id":   dstID,
 							"target_project_name": dstName,
@@ -1503,7 +1497,21 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 							"updated_at":          updAt,
 						})
 					}
-				}
+				},
+				what: "project links",
+			},
+		}
+		for _, dq := range detailQueries {
+			detailRows, err := h.pool.Query(ctx, dq.sql)
+			if err == nil {
+				_, err = pgx.ForEachRow(detailRows, dq.scans, func() error {
+					dq.apply()
+					return nil
+				})
+			}
+			if err != nil {
+				writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "list "+dq.what, err))
+				return
 			}
 		}
 

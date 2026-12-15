@@ -148,26 +148,39 @@ func (h *Handler) handleProjectLinks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		var tid uuid.UUID
-		_ = h.pool.QueryRow(ctx, `SELECT tenant_id FROM projects WHERE id = $1`, srcID).Scan(&tid)
+		tx, err := h.pool.Begin(ctx)
+		if err != nil {
+			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "begin project unlink tx", err))
+			return
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
 
-		if _, err := h.pool.Exec(ctx, `DELETE FROM project_links WHERE source_project_id = $1 AND target_project_id = $2`, srcID, dstID); err != nil {
+		var tid uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT tenant_id FROM projects WHERE id = $1`, srcID).Scan(&tid); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "source project not found"))
+				return
+			}
+			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "load source project", err))
+			return
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM project_links WHERE source_project_id = $1 AND target_project_id = $2`, srcID, dstID); err != nil {
 			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "delete project link", err))
 			return
 		}
 		if req.Bidirectional {
-			if _, err := h.pool.Exec(ctx, `DELETE FROM project_links WHERE source_project_id = $1 AND target_project_id = $2`, dstID, srcID); err != nil {
+			if _, err := tx.Exec(ctx, `DELETE FROM project_links WHERE source_project_id = $1 AND target_project_id = $2`, dstID, srcID); err != nil {
 				writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "delete reverse project link", err))
 				return
 			}
 		}
-
-		var tidPtr *uuid.UUID
-		if tid != uuid.Nil {
-			tidPtr = &tid
+		if err := tx.Commit(ctx); err != nil {
+			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "commit project unlink", err))
+			return
 		}
+
 		h.recordAdminAudit(r, audit.Entry{
-			TenantID:     tidPtr,
+			TenantID:     &tid,
 			ProjectID:    &srcID,
 			Action:       "project.link_delete",
 			ResourceType: "project",
