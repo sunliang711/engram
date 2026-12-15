@@ -1698,16 +1698,25 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 
 		var tid uuid.UUID
 		var oldName, oldDesc, kind, status string
-		if err := tx.QueryRow(ctx, `SELECT tenant_id, name, description, kind, status FROM projects WHERE id = $1 FOR UPDATE`, pid).Scan(&tid, &oldName, &oldDesc, &kind, &status); err != nil {
+		// Take the tenant registration lock before the row lock, the same order as MCP project_update.
+		if err := tx.QueryRow(ctx, `SELECT tenant_id FROM projects WHERE id = $1`, pid).Scan(&tid); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "project not found"))
+				return
+			}
+			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "load project tenant", err))
+			return
+		}
+		if err := project.LockRegistration(ctx, tx, tid); err != nil {
+			writeJSONError(w, err)
+			return
+		}
+		if err := tx.QueryRow(ctx, `SELECT name, description, kind, status FROM projects WHERE id = $1 FOR UPDATE`, pid).Scan(&oldName, &oldDesc, &kind, &status); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "project not found"))
 				return
 			}
 			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "lock project", err))
-			return
-		}
-		if err := project.LockRegistration(ctx, tx, tid); err != nil {
-			writeJSONError(w, err)
 			return
 		}
 		finalName := oldName
