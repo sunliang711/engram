@@ -332,28 +332,13 @@ func (s *Service) buildScopeIndex(ctx context.Context, tenantID uuid.UUID, scope
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// 1. Category counts
-	catRows, err := tx.Query(ctx, fmt.Sprintf(`
-		SELECT category, count(*)::int
-		FROM memories
-		WHERE %s
-		GROUP BY category
-	`, scopeWhere), baseArgs...)
+	stats, err := queryIndexStats(ctx, tx, scopeWhere, baseArgs)
 	if err != nil {
-		return idx, apperror.Wrap(apperror.CodeInternalError, "query category stats", err)
+		return idx, err
 	}
-	defer catRows.Close()
-	for catRows.Next() {
-		var cat string
-		var cnt int
-		if err := catRows.Scan(&cat, &cnt); err != nil {
-			return idx, apperror.Wrap(apperror.CodeInternalError, "scan category stats", err)
-		}
-		idx.CategoryStats[cat] = cnt
-		idx.TotalCount += cnt
-	}
-	if err := catRows.Err(); err != nil {
-		return idx, apperror.Wrap(apperror.CodeInternalError, "iterate category stats", err)
-	}
+	idx.CategoryStats = stats.categories
+	idx.TotalCount = stats.total
+	idx.PinnedTotalCount = stats.pinned
 
 	// 2. Pinned items
 	pinned, err := queryIndexItems(ctx, tx, scopeWhere, baseArgs, true, pinnedLimit, summaryRunes)
@@ -361,6 +346,7 @@ func (s *Service) buildScopeIndex(ctx context.Context, tenantID uuid.UUID, scope
 		return idx, err
 	}
 	idx.Pinned = pinned
+	idx.PinnedTruncated = len(idx.Pinned) < idx.PinnedTotalCount
 
 	// 3. Recent non-pinned items
 	recent, err := queryIndexItems(ctx, tx, scopeWhere, baseArgs, false, recentLimit, summaryRunes)
@@ -371,6 +357,41 @@ func (s *Service) buildScopeIndex(ctx context.Context, tenantID uuid.UUID, scope
 	idx.Truncated = len(idx.Pinned)+len(idx.Recent) < idx.TotalCount
 
 	return idx, nil
+}
+
+// indexStats counts the active memories of one index scope: per category, in total, and pinned.
+type indexStats struct {
+	categories map[string]int
+	total      int
+	pinned     int
+}
+
+func queryIndexStats(ctx context.Context, tx pgx.Tx, scopeWhere string, baseArgs []any) (indexStats, error) {
+	stats := indexStats{categories: map[string]int{}}
+	rows, err := tx.Query(ctx, fmt.Sprintf(`
+		SELECT category, count(*)::int, count(*) FILTER (WHERE is_pinned)::int
+		FROM memories
+		WHERE %s
+		GROUP BY category
+	`, scopeWhere), baseArgs...)
+	if err != nil {
+		return stats, apperror.Wrap(apperror.CodeInternalError, "query category stats", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cat string
+		var cnt, pinnedCnt int
+		if err := rows.Scan(&cat, &cnt, &pinnedCnt); err != nil {
+			return stats, apperror.Wrap(apperror.CodeInternalError, "scan category stats", err)
+		}
+		stats.categories[cat] = cnt
+		stats.total += cnt
+		stats.pinned += pinnedCnt
+	}
+	if err := rows.Err(); err != nil {
+		return stats, apperror.Wrap(apperror.CodeInternalError, "iterate category stats", err)
+	}
+	return stats, nil
 }
 
 func queryIndexItems(ctx context.Context, tx pgx.Tx, scopeWhere string, baseArgs []any, pinned bool, limit, summaryRunes int) ([]IndexItem, error) {

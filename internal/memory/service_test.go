@@ -1357,6 +1357,14 @@ func TestV1AcceptanceSuite(t *testing.T) {
 		if discPinned.ProjectIndex == nil || discPinned.ProjectIndex.TotalCount != 62 || len(discPinned.ProjectIndex.Pinned) != 10 || len(discPinned.ProjectIndex.Recent) != 50 || !discPinned.ProjectIndex.Truncated {
 			t.Fatalf("expected pinned cap 10 + recent cap 50 (total=62, truncated=true), got %+v", discPinned.ProjectIndex)
 		}
+		if discPinned.ProjectIndex.PinnedTotalCount != 11 || !discPinned.ProjectIndex.PinnedTruncated {
+			t.Fatalf("expected pinned_total_count=11 and pinned_truncated=true, got total=%d truncated=%v",
+				discPinned.ProjectIndex.PinnedTotalCount, discPinned.ProjectIndex.PinnedTruncated)
+		}
+		if disc51.ProjectIndex.PinnedTotalCount != 0 || disc51.ProjectIndex.PinnedTruncated {
+			t.Fatalf("expected no pinned truncation before pinning, got total=%d truncated=%v",
+				disc51.ProjectIndex.PinnedTotalCount, disc51.ProjectIndex.PinnedTruncated)
+		}
 		if discPinned.ProjectIndex.Pinned[0].Summary == "" {
 			t.Fatalf("expected compact summary on pinned index item, got %+v", discPinned.ProjectIndex.Pinned[0])
 		}

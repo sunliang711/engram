@@ -92,24 +92,31 @@ type MemoryDetail struct {
 	DeletedAt      *time.Time           `json:"deleted_at,omitempty"`
 }
 
+// ScopeIndex is the discover catalog of one scope. PinnedTotalCount and PinnedTruncated
+// report whether the pinned list itself was cut by the configured pinned limit, which
+// Truncated alone does not distinguish from a cut recent list.
 type ScopeIndex struct {
-	Pinned        []IndexItem    `json:"pinned"`
-	CategoryStats map[string]int `json:"category_stats"`
-	Recent        []IndexItem    `json:"recent"`
-	TotalCount    int            `json:"total_count"`
-	Truncated     bool           `json:"truncated"`
+	Pinned           []IndexItem    `json:"pinned"`
+	PinnedTotalCount int            `json:"pinned_total_count"`
+	PinnedTruncated  bool           `json:"pinned_truncated"`
+	CategoryStats    map[string]int `json:"category_stats"`
+	Recent           []IndexItem    `json:"recent"`
+	TotalCount       int            `json:"total_count"`
+	Truncated        bool           `json:"truncated"`
 }
 
 // RelatedProjectIndex provides lightweight navigation context for a linked project or space.
 type RelatedProjectIndex struct {
-	ID            uuid.UUID      `json:"id"`
-	Name          string         `json:"name"`
-	Kind          string         `json:"kind"`
-	Description   string         `json:"description,omitempty"`
-	RelationNote  string         `json:"relation_note,omitempty"`
-	CategoryStats map[string]int `json:"category_stats"`
-	Pinned        []IndexItem    `json:"pinned"`
-	TotalCount    int            `json:"total_count"`
+	ID               uuid.UUID      `json:"id"`
+	Name             string         `json:"name"`
+	Kind             string         `json:"kind"`
+	Description      string         `json:"description,omitempty"`
+	RelationNote     string         `json:"relation_note,omitempty"`
+	CategoryStats    map[string]int `json:"category_stats"`
+	Pinned           []IndexItem    `json:"pinned"`
+	PinnedTotalCount int            `json:"pinned_total_count"`
+	PinnedTruncated  bool           `json:"pinned_truncated"`
+	TotalCount       int            `json:"total_count"`
 }
 
 // SpaceSummary is a compact descriptor for a readable non-repository space.

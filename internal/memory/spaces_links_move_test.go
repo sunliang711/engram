@@ -290,6 +290,9 @@ func TestSpacesLinksCrossProjectAndMove(t *testing.T) {
 	if len(repoDiscLinked.RelatedProjects[0].Pinned) != 1 || repoDiscLinked.RelatedProjects[0].Pinned[0].ID != infraMem.Memory.ID {
 		t.Fatalf("expected infra pinned summary, got %+v", repoDiscLinked.RelatedProjects[0].Pinned)
 	}
+	if repoDiscLinked.RelatedProjects[0].PinnedTotalCount != 1 || repoDiscLinked.RelatedProjects[0].PinnedTruncated {
+		t.Fatalf("expected related pinned_total_count=1 without truncation, got %+v", repoDiscLinked.RelatedProjects[0])
+	}
 
 	// 6. Cross-project memory_query (related, all_readable, project_ids) & cross-project memory_read.
 	relQ, err := env.svc.Query(ctx, memory.QueryRequest{

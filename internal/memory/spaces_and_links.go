@@ -588,30 +588,13 @@ func (s *Service) loadRelatedProjects(ctx context.Context, tenantID, principalID
 		if err != nil {
 			return nil, err
 		}
-		catRows, err := tx.Query(ctx, fmt.Sprintf(`
-			SELECT category, count(*)::int
-			FROM memories
-			WHERE %s
-			GROUP BY category
-		`, scopeWhere), baseArgs...)
+		stats, err := queryIndexStats(ctx, tx, scopeWhere, baseArgs)
 		if err != nil {
-			return nil, apperror.Wrap(apperror.CodeInternalError, "query related project category stats", err)
+			return nil, err
 		}
-		for catRows.Next() {
-			var cat string
-			var cnt int
-			if err := catRows.Scan(&cat, &cnt); err != nil {
-				catRows.Close()
-				return nil, apperror.Wrap(apperror.CodeInternalError, "scan related project category stats", err)
-			}
-			related[i].CategoryStats[cat] = cnt
-			related[i].TotalCount += cnt
-		}
-		catErr := catRows.Err()
-		catRows.Close()
-		if catErr != nil {
-			return nil, apperror.Wrap(apperror.CodeInternalError, "iterate related project category stats", catErr)
-		}
+		related[i].CategoryStats = stats.categories
+		related[i].TotalCount = stats.total
+		related[i].PinnedTotalCount = stats.pinned
 
 		if pinnedLimit > 0 {
 			pinned, err := queryIndexItems(ctx, tx, scopeWhere, baseArgs, true, pinnedLimit, summaryRunes)
@@ -620,6 +603,7 @@ func (s *Service) loadRelatedProjects(ctx context.Context, tenantID, principalID
 			}
 			related[i].Pinned = pinned
 		}
+		related[i].PinnedTruncated = len(related[i].Pinned) < related[i].PinnedTotalCount
 	}
 
 	return related, nil

@@ -112,10 +112,11 @@ func TestCompactIndexAndSummarySerialization(t *testing.T) {
 			Pinned: []memory.IndexItem{
 				{ID: uuid.New(), Category: "config", Title: "Global Rule", Summary: "Always verify before merge", UpdatedAt: now},
 			},
-			CategoryStats: map[string]int{"config": 1},
-			Recent:        []memory.IndexItem{},
-			TotalCount:    1,
-			Truncated:     false,
+			CategoryStats:    map[string]int{"config": 1},
+			Recent:           []memory.IndexItem{},
+			TotalCount:       1,
+			Truncated:        false,
+			PinnedTotalCount: 1,
 		},
 		LatestCursor: "cur_1",
 	}
@@ -134,6 +135,12 @@ func TestCompactIndexAndSummarySerialization(t *testing.T) {
 	}
 	if truncatedVal, hasTruncated := gi["truncated"]; !hasTruncated || truncatedVal != false {
 		t.Fatalf("expected explicit truncated=false in global_index, got has=%v val=%v", hasTruncated, truncatedVal)
+	}
+	if gi["pinned_total_count"] != float64(1) {
+		t.Fatalf("expected pinned_total_count=1 in global_index, got %v", gi["pinned_total_count"])
+	}
+	if pinnedTruncated, has := gi["pinned_truncated"]; !has || pinnedTruncated != false {
+		t.Fatalf("expected explicit pinned_truncated=false in global_index, got has=%v val=%v", has, pinnedTruncated)
 	}
 	pinned := gi["pinned"].([]any)[0].(map[string]any)
 	if pinned["summary"] != "Always verify before merge" {
