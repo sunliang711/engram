@@ -196,7 +196,11 @@ type CreateRequest struct {
 	Tags           []string             `json:"tags"`
 	IsPinned       bool                 `json:"is_pinned"`
 	SourceRefs     []security.SourceRef `json:"source_refs"`
-	IdempotencyKey string               `json:"idempotency_key"`
+	// TargetProjectID or TargetProjectName selects a writable project/space other than the
+	// discovered project_context for scope 'project'; omit both to write to the context project.
+	TargetProjectID   string `json:"target_project_id"`
+	TargetProjectName string `json:"target_project_name"`
+	IdempotencyKey    string `json:"idempotency_key"`
 }
 
 type WriteMemoryResponse struct {

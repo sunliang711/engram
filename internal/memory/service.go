@@ -812,16 +812,9 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, reqID string) (
 		return nil, err
 	}
 
-	var targetProjectID *uuid.UUID
-	if req.Scope == "global" {
-		if !access.perms.CanWriteGlobal {
-			return nil, apperror.New(apperror.CodeUnauthorized, "global write permission required to create global memory")
-		}
-	} else {
-		if access.claims.Mode != auth.ModeProject || access.claims.ProjectID == nil || !access.perms.CanWriteProject {
-			return nil, apperror.New(apperror.CodeUnauthorized, "project write permission required to create project memory; call memory_discover with remotes, project_marker, project_name, or project_id to enter the target project or space first")
-		}
-		targetProjectID = access.claims.ProjectID
+	targetProjectID, err := s.resolveCreateTarget(ctx, access, req)
+	if err != nil {
+		return nil, err
 	}
 
 	reqHash := computeAgentRequestHash("memory_create", agentName, map[string]any{
@@ -837,6 +830,9 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, reqID string) (
 
 	var resp WriteMemoryResponse
 	err = s.runIdempotentWriteTx(ctx, access, "memory_create", req.IdempotencyKey, reqHash, &resp, func(tx pgx.Tx) error {
+		if err := s.requireLiveWriteAccess(ctx, tx, access, req.Scope, targetProjectID); err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		memID := uuid.New()
 		cHash := security.ContentHash(req.Content)
@@ -3014,6 +3010,8 @@ func (s *Service) authorizeCachedWrite(ctx context.Context, tx pgx.Tx, access *v
 		return authorizeCachedProjectLink(ctx, tx, access, raw)
 	case "memory_move":
 		return s.authorizeCachedMove(ctx, tx, access, raw)
+	case "memory_create":
+		return s.authorizeCachedCreate(ctx, tx, access, raw)
 	}
 	var cached struct {
 		MemoryID uuid.UUID `json:"memory_id"`

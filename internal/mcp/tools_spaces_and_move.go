@@ -11,7 +11,7 @@ Workflow:
 - Inside a Git repo: call memory_discover with remotes/project_marker (register via project_register if unregistered).
 - Outside a Git repo or for ad-hoc ops/network/troubleshooting tasks: call memory_discover(allow_global_only=true) to read global rules and see your available spaces, or call project_list to browse all readable projects/spaces; then call memory_discover(project_name=...) to enter a space (or create one via project_register(kind='space'); if it reports SIMILAR_SPACES_EXIST, reuse a listed space unless the topic is genuinely separate).
 - Macro/cross-project visibility (read-only): use memory_query(project_scope='related') to search linked projects/spaces, or memory_query(project_scope='all_readable') / project_ids for tenant-wide search; memory_read can read any memory you have read access to across projects.
-- Writes stay strictly scoped: memory_create/update/delete/promote only write to global or the currently discovered project_context; call memory_discover(project_name=...) before writing to another space.
+- Writes: memory_create writes to global, the discovered project_context, or another writable project/space via target_project_id/target_project_name (e.g. record a network finding in an infra space while working inside a repository). memory_update/delete/promote act on memories in global or the current project_context.
 - Maintenance: use project_update to rename or describe a project/space, project_link to link related projects/spaces (so memory_discover surfaces related_projects), and memory_move to relocate misplaced memories between global, projects, and spaces without losing ID or revision history.`
 
 func projectListDefinition() map[string]any {
