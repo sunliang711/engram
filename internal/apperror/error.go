@@ -13,6 +13,7 @@ const (
 	CodeUnauthenticated       Code = "UNAUTHENTICATED"
 	CodeUnauthorized          Code = "UNAUTHORIZED"
 	CodeProjectExists         Code = "PROJECT_EXISTS"
+	CodeSimilarSpacesExist    Code = "SIMILAR_SPACES_EXIST"
 	CodeProjectNotRegistered  Code = "PROJECT_NOT_REGISTERED"
 	CodeProjectAmbiguous      Code = "PROJECT_AMBIGUOUS"
 	CodeProjectContextInvalid Code = "PROJECT_CONTEXT_INVALID"
@@ -109,7 +110,7 @@ func (e *Error) HTTPStatus() int {
 		return http.StatusForbidden
 	case CodeProjectNotRegistered, CodeMemoryNotFound, CodeNotFound:
 		return http.StatusNotFound
-	case CodeProjectExists, CodeVersionConflict, CodeDuplicateMemory, CodeIdempotencyConflict, CodeIdempotencyInProgress, CodeProjectAmbiguous:
+	case CodeProjectExists, CodeSimilarSpacesExist, CodeVersionConflict, CodeDuplicateMemory, CodeIdempotencyConflict, CodeIdempotencyInProgress, CodeProjectAmbiguous:
 		return http.StatusConflict
 	case CodeInvalidArgument, CodeProjectContextInvalid:
 		return http.StatusBadRequest

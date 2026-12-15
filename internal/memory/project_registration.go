@@ -24,13 +24,16 @@ const (
 
 // RegisterProjectRequest identifies an unregistered repository or new theme space inside the authenticated tenant.
 type RegisterProjectRequest struct {
-	Name           string                `json:"name"`
-	Kind           string                `json:"kind"`
-	Description    string                `json:"description"`
-	Remotes        []project.RemoteInput `json:"remotes"`
-	WorkspacePath  string                `json:"workspace_path"`
-	ProjectMarker  string                `json:"project_marker"`
-	IdempotencyKey string                `json:"idempotency_key"`
+	Name          string                `json:"name"`
+	Kind          string                `json:"kind"`
+	Description   string                `json:"description"`
+	Remotes       []project.RemoteInput `json:"remotes"`
+	WorkspacePath string                `json:"workspace_path"`
+	ProjectMarker string                `json:"project_marker"`
+	// ConfirmNewSpace creates a space even when similar readable spaces exist; it is not part of
+	// the idempotency hash so a retry after SIMILAR_SPACES_EXIST may reuse the same key.
+	ConfirmNewSpace bool   `json:"confirm_new_space"`
+	IdempotencyKey  string `json:"idempotency_key"`
 }
 
 // RegisterProjectResponse returns the new identity; callers rediscover it before writing memories.
@@ -127,6 +130,16 @@ func (s *Service) RegisterProject(ctx context.Context, req RegisterProjectReques
 		}
 		if exists {
 			return apperror.New(apperror.CodeProjectExists, "project identity or name is already registered; use memory_discover or contact an administrator")
+		}
+		if kind == project.KindSpace && !req.ConfirmNewSpace {
+			similar, err := findSimilarSpaces(ctx, tx, p.TenantID, p.PrincipalID, req.Name, desc)
+			if err != nil {
+				return err
+			}
+			if len(similar) > 0 {
+				return apperror.New(apperror.CodeSimilarSpacesExist, "similar spaces already exist; reuse one via memory_discover(project_name=...), or retry with confirm_new_space=true if a separate space is really needed").
+					WithDetails(map[string]any{"similar_spaces": similar})
+			}
 		}
 		if kind == project.KindRepository && marker == nil {
 			id := uuid.New()
