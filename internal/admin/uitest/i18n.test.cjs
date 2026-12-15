@@ -232,3 +232,13 @@ test('scheduler preset options translate cleanly in English', () => {
     assert.notEqual(ui.t(key), key, `expected English translation for ${key}`);
   }
 });
+
+test('every static Chinese text piece in the page has an English translation', () => {
+  const { ui } = browser({ language: 'en' });
+  const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
+  // The page is translated per text node, and inline <code> splits a sentence into separate pieces.
+  const body = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<code>[\s\S]*?<\/code>|<pre[\s\S]*?<\/pre>/g, '<x>');
+  const pieces = [...body.matchAll(/>([^<]+)</g)].map(match => match[1].trim()).filter(text => /[一-鿿]/.test(text));
+  const missing = [...new Set(pieces)].filter(text => ui.t(text) === text);
+  assert.deepEqual(missing, []);
+});
