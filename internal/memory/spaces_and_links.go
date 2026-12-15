@@ -39,6 +39,7 @@ type ProjectDirectoryItem struct {
 	Name               string               `json:"name"`
 	Kind               string               `json:"kind"`
 	Description        string               `json:"description,omitempty"`
+	Aliases            []string             `json:"aliases,omitempty"`
 	Role               string               `json:"role"`
 	MemoriesCount      int                  `json:"memories_count"`
 	PinnedCount        int                  `json:"pinned_count"`
@@ -219,6 +220,14 @@ func (s *Service) ListProjects(ctx context.Context, req ListProjectsRequest) (*L
 	}
 
 	if len(ids) > 0 {
+		aliases, err := project.ListAliases(ctx, s.pool, p.TenantID, ids)
+		if err != nil {
+			return nil, err
+		}
+		for pid, names := range aliases {
+			items[byID[pid]].Aliases = names
+		}
+
 		// Load readable outbound links for listed projects
 		linkRows, err := s.pool.Query(ctx, `
 			SELECT pl.source_project_id, tp.id, tp.name, tp.kind, tp.description, pl.relation_note, pl.updated_at
@@ -377,6 +386,9 @@ func (s *Service) UpdateProject(ctx context.Context, req UpdateProjectRequest) (
 			WHERE tenant_id = $3 AND id = $4
 		`, updatedName, updatedDesc, access.principal.TenantID, projID); err != nil {
 			return registrationWriteError(err)
+		}
+		if err := project.RecordRename(ctx, tx, access.principal.TenantID, projID, current.Name, updatedName); err != nil {
+			return err
 		}
 
 		current.Name = updatedName

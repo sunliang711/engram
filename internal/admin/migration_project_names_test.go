@@ -35,6 +35,7 @@ func TestKnowledgeImportMatchesProjectNamesCaseInsensitively(t *testing.T) {
 	t.Cleanup(func() {
 		for _, statement := range []string{
 			`DELETE FROM project_links WHERE tenant_id = $1`,
+			`DELETE FROM project_name_aliases WHERE tenant_id = $1`,
 			`DELETE FROM projects WHERE tenant_id = $1`,
 			`DELETE FROM tenants WHERE id = $1`,
 		} {
@@ -65,9 +66,41 @@ func TestKnowledgeImportMatchesProjectNamesCaseInsensitively(t *testing.T) {
 	if counts.ProjectsMatched != 1 || counts.ProjectsCreated != 0 {
 		t.Fatalf("expected the bundle space to match the existing one: %+v", counts)
 	}
+
+	// A bundle project named after a former name merges into the renamed project, and the
+	// bundle's own former names are imported unless another project already uses them.
+	other := uuid.New()
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO projects(id,tenant_id,name,kind) VALUES($1,$2,'taken-elsewhere','space')`, other, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO project_name_aliases(tenant_id,project_id,alias) VALUES($1,$2,'old-infra')`, target, existing); err != nil {
+		t.Fatal(err)
+	}
+	srcRenamed := uuid.New()
+	bundle = KnowledgeBundlePayload{
+		Tenants: []snapshotTenant{{ID: srcTenant, Name: "source", Status: "active", CreatedAt: now}},
+		Projects: []snapshotProject{
+			{ID: srcRenamed, TenantID: srcTenant, Name: "OLD-INFRA", Kind: project.KindSpace, Status: "active", CreatedAt: now, UpdatedAt: now},
+		},
+		ProjectAliases: []snapshotProjectAlias{
+			{TenantID: srcTenant, ProjectID: srcRenamed, Alias: "ancient-infra", CreatedAt: now},
+			{TenantID: srcTenant, ProjectID: srcRenamed, Alias: "Taken-Elsewhere", CreatedAt: now},
+		},
+	}
+	counts, err = handler.importKnowledgeBundlePayload(ctx, bundle, KnowledgeImportOptions{TenantMode: "single", TargetTenantID: target})
+	if err != nil {
+		t.Fatalf("import bundle matching a former name: %v", err)
+	}
+	if counts.ProjectsMatched != 1 || counts.ProjectsCreated != 0 || counts.ProjectAliases != 1 {
+		t.Fatalf("expected alias match and one imported alias: %+v", counts)
+	}
+	var aliasOwner uuid.UUID
+	if err := database.Pool.QueryRow(ctx, `SELECT project_id FROM project_name_aliases WHERE tenant_id = $1 AND alias = 'ancient-infra'`, target).Scan(&aliasOwner); err != nil || aliasOwner != existing {
+		t.Fatalf("bundle alias attached to %s (%v), want %s", aliasOwner, err, existing)
+	}
 	var total int
-	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM projects WHERE tenant_id = $1`, target).Scan(&total); err != nil || total != 1 {
-		t.Fatalf("expected a single project after import, got %d (%v)", total, err)
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM projects WHERE tenant_id = $1`, target).Scan(&total); err != nil || total != 2 {
+		t.Fatalf("imports must not create projects: got %d projects (%v), want the 2 seeded ones", total, err)
 	}
 }
 
@@ -94,7 +127,7 @@ func TestSnapshotImportDisambiguatesCollidingProjectNames(t *testing.T) {
 		t.Skip("skipping destructive snapshot import test against non-empty database")
 	}
 	t.Cleanup(func() {
-		_, _ = database.Pool.Exec(ctx, `TRUNCATE TABLE idempotency_requests, memory_events, memory_revisions, memories, project_links, project_repositories, project_members, projects, api_tokens, tenant_members, principals, tenants RESTART IDENTITY CASCADE`)
+		_, _ = database.Pool.Exec(ctx, `TRUNCATE TABLE idempotency_requests, memory_events, memory_revisions, memories, project_links, project_name_aliases, project_repositories, project_members, projects, api_tokens, tenant_members, principals, tenants RESTART IDENTITY CASCADE`)
 		_, _ = database.Pool.Exec(ctx, `DELETE FROM audit_logs WHERE action LIKE 'migration.%'`)
 	})
 
@@ -109,8 +142,24 @@ func TestSnapshotImportDisambiguatesCollidingProjectNames(t *testing.T) {
 			{ID: disabled, TenantID: tid, Name: "DEMO", Status: "disabled", CreatedAt: now.Add(2 * time.Hour), UpdatedAt: now},
 		},
 	}
+	payload.ProjectAliases = []snapshotProjectAlias{{TenantID: tid, ProjectID: oldest, Alias: "Legacy Demo", CreatedAt: now}}
 	if _, err := handler.importSnapshotPayload(ctx, payload, true); err != nil {
 		t.Fatalf("import snapshot with colliding names: %v", err)
+	}
+	// Former names survive the restore and a later full export.
+	exported, err := handler.exportSnapshotPayload(ctx, false)
+	if err != nil {
+		t.Fatalf("export snapshot: %v", err)
+	}
+	if len(exported.ProjectAliases) != 1 || exported.ProjectAliases[0].ProjectID != oldest || exported.ProjectAliases[0].Alias != "Legacy Demo" {
+		t.Fatalf("project aliases not round-tripped: %+v", exported.ProjectAliases)
+	}
+	bundle, err := handler.exportKnowledgeBundlePayload(ctx, KnowledgeExportOptions{TenantIDs: []uuid.UUID{tid}})
+	if err != nil {
+		t.Fatalf("export knowledge bundle: %v", err)
+	}
+	if len(bundle.ProjectAliases) != 1 {
+		t.Fatalf("knowledge bundle missing project aliases: %+v", bundle.ProjectAliases)
 	}
 	want := map[uuid.UUID]string{
 		oldest:   "Demo",

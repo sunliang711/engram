@@ -993,6 +993,10 @@
     if ($("project-remotes-card")) $("project-remotes-card").classList.toggle("hidden", isSpace);
     $("project-remotes-table").querySelector("tbody").innerHTML = (project.repositories || []).map((remote) => `<tr><td><code>${escapeHtml(remote.canonical_remote)}</code></td><td>${escapeHtml(remote.workspace_path || t("仓库根目录"))}</td><td><div class="row-actions" style="justify-content:flex-end;"><button type="button" class="secondary small btn-edit-remote" data-id="${remote.id}"${enabled ? "" : " disabled"}>${t("编辑")}</button><button type="button" class="danger-outline small btn-delete-remote" data-id="${remote.id}"${enabled ? "" : " disabled"}>${t("删除")}</button></div></td></tr>`).join("") || `<tr><td colspan="3" class="empty-state">${t("未关联仓库，通过标记文件识别")}</td></tr>`;
 
+    if ($("project-aliases-table")) {
+      const aliases = project.aliases || [];
+      $("project-aliases-table").querySelector("tbody").innerHTML = aliases.map((alias) => `<tr><td>${escapeHtml(alias)}</td><td><div class="row-actions" style="justify-content:flex-end;"><button type="button" class="danger-outline small btn-delete-project-alias" data-alias="${escapeHtml(alias)}"${enabled ? "" : " disabled"}>${t("移除")}</button></div></td></tr>`).join("") || `<tr><td colspan="2" class="empty-state">${t("尚无曾用名。")}</td></tr>`;
+    }
     if ($("project-links-table")) {
       const links = project.links || [];
       $("project-links-table").querySelector("tbody").innerHTML = links.map((link) => `<tr><td><button type="button" class="text-button btn-open-project" data-id="${link.target_project_id}">${escapeHtml(link.target_project_name)}</button></td><td><span class="badge ${link.target_project_kind === "space" ? "info" : ""}">${escapeHtml(projectKindLabel(link.target_project_kind))}</span></td><td class="muted">${escapeHtml(link.relation_note || "—")}</td><td><div class="row-actions" style="justify-content:flex-end;"><button type="button" class="danger-outline small btn-delete-project-link" data-target="${link.target_project_id}"${enabled ? "" : " disabled"}>${t("移除")}</button></div></td></tr>`).join("") || `<tr><td colspan="4" class="empty-state">${t("尚无关联项目或主题空间。")}</td></tr>`;
@@ -3274,13 +3278,31 @@
       }
     });
   }
+  if ($("project-aliases-table")) {
+    $("project-aliases-table").addEventListener("click", async (event) => {
+      const delBtn = event.target.closest(".btn-delete-project-alias");
+      if (!delBtn) return;
+      const project = state.projects.find((p) => p.id === state.selectedProject);
+      if (!project) return;
+      try {
+        await api("/api/admin/projects/aliases", {
+          method: "DELETE",
+          body: JSON.stringify({ project_id: project.id, alias: delBtn.dataset.alias }),
+        });
+        showToast(t("曾用名已移除"));
+        await refreshAllData();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  }
   if ($("btn-rename-project")) {
     $("btn-rename-project").addEventListener("click", () => {
       const project = state.projects.find((p) => p.id === state.selectedProject);
       if (!project) return;
       openRenameModal({
         title: t("重命名项目"),
-        desc: t`修改项目「${project.name}」的名称，不会影响仓库映射或已有知识。`,
+        desc: t`修改项目「${project.name}」的名称，不会影响仓库映射或已有知识；旧名称会保留为曾用名。`,
         label: t("项目新名称"),
         initialValue: project.name,
         onSubmitValue: async (newName) => {

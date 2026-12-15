@@ -119,6 +119,8 @@ func (s *Service) RegisterProject(ctx context.Context, req RegisterProjectReques
 			SELECT EXISTS (
 				SELECT 1 FROM projects WHERE tenant_id = $1 AND (`+project.NameMatchSQL("name", "$2")+` OR ($3::uuid IS NOT NULL AND marker = $3))
 				UNION ALL
+				SELECT 1 FROM project_name_aliases WHERE tenant_id = $1 AND `+project.NameMatchSQL("alias", "$2")+`
+				UNION ALL
 				SELECT 1 FROM project_repositories
 				WHERE tenant_id = $1 AND canonical_remote = ANY($4::text[])
 				AND (workspace_path = $5 OR workspace_path = '' OR $5 = ''

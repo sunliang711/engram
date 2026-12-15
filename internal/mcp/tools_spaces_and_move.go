@@ -17,7 +17,7 @@ Workflow:
 func projectListDefinition() map[string]any {
 	return map[string]any{
 		"name":        "project_list",
-		"description": "List all active projects and non-repository spaces readable by the authenticated member (bird's-eye directory with descriptions, memory counts, roles, and readable links). Call this when outside a Git repo, starting ad-hoc ops/network/troubleshooting work, or needing a macroscopic view of what projects and spaces exist.",
+		"description": "List all active projects and non-repository spaces readable by the authenticated member (bird's-eye directory with descriptions, former names (aliases), memory counts, roles, and readable links). Call this when outside a Git repo, starting ad-hoc ops/network/troubleshooting work, or needing a macroscopic view of what projects and spaces exist.",
 		"inputSchema": map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -41,7 +41,7 @@ func projectUpdateDefinition() map[string]any {
 			"properties": map[string]any{
 				"agent_name":      map[string]any{"type": "string", "maxLength": 128, "description": "Optional self-reported agent name. Keep the same name on idempotent retries."},
 				"project_context": map[string]any{"type": "string", "description": "Token returned by memory_discover for the target project/space."},
-				"name":            map[string]any{"type": "string", "description": "Optional new project/space name (unique within tenant, <= 200 chars)."},
+				"name":            map[string]any{"type": "string", "description": "Optional new project/space name (unique within tenant, <= 200 chars). The previous name is kept as an alias: it still resolves to this project/space and cannot be taken by another one."},
 				"description":     map[string]any{"type": "string", "description": "Optional concise description of what belongs in this project/space (<= 500 chars)."},
 				"idempotency_key": map[string]any{"type": "string", "description": "Unique request key, at most 128 bytes."},
 			},

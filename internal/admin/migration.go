@@ -60,6 +60,7 @@ type SnapshotCounts struct {
 	ProjectMembers      int `json:"project_members,omitempty"`
 	ProjectRepositories int `json:"project_repositories"`
 	ProjectLinks        int `json:"project_links,omitempty"`
+	ProjectAliases      int `json:"project_aliases,omitempty"`
 	APITokens           int `json:"api_tokens,omitempty"`
 	Memories            int `json:"memories"`
 	MemoryRevisions     int `json:"memory_revisions"`
@@ -84,6 +85,7 @@ type SnapshotPayload struct {
 	ProjectMembers      []snapshotProjectMember     `json:"project_members"`
 	ProjectRepositories []snapshotProjectRepository `json:"project_repositories"`
 	ProjectLinks        []snapshotProjectLink       `json:"project_links,omitempty"`
+	ProjectAliases      []snapshotProjectAlias      `json:"project_aliases,omitempty"`
 	APITokens           []snapshotAPIToken          `json:"api_tokens"`
 	Memories            []snapshotMemory            `json:"memories"`
 	MemoryRevisions     []snapshotMemoryRevision    `json:"memory_revisions"`
@@ -134,6 +136,13 @@ type snapshotProjectLink struct {
 	RelationNote    string    `json:"relation_note,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type snapshotProjectAlias struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	ProjectID uuid.UUID `json:"project_id"`
+	Alias     string    `json:"alias"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type snapshotProjectMember struct {
@@ -240,6 +249,7 @@ type KnowledgeBundlePayload struct {
 	Projects            []snapshotProject           `json:"projects"`
 	ProjectRepositories []snapshotProjectRepository `json:"project_repositories"`
 	ProjectLinks        []snapshotProjectLink       `json:"project_links,omitempty"`
+	ProjectAliases      []snapshotProjectAlias      `json:"project_aliases,omitempty"`
 	Memories            []knowledgeMemory           `json:"memories"`
 	MemoryRevisions     []knowledgeMemoryRevision   `json:"memory_revisions"`
 }
@@ -721,6 +731,12 @@ func (h *Handler) exportSnapshotPayload(ctx context.Context, includeRawTokens bo
 	}
 	rows.Close()
 
+	// 4c. project_name_aliases
+	p.ProjectAliases, err = exportProjectAliases(ctx, tx, nil)
+	if err != nil {
+		return p, err
+	}
+
 	// 5. project_members
 	rows, err = tx.Query(ctx, `SELECT project_id, principal_id, role, created_at FROM project_members ORDER BY created_at ASC, project_id ASC, principal_id ASC`)
 	if err != nil {
@@ -879,6 +895,7 @@ func (h *Handler) importSnapshotPayload(ctx context.Context, p SnapshotPayload, 
 			memory_revisions,
 			memories,
 			project_links,
+			project_name_aliases,
 			project_repositories,
 			project_members,
 			projects,
@@ -958,6 +975,17 @@ func (h *Handler) importSnapshotPayload(ctx context.Context, p SnapshotPayload, 
 		}
 	}
 	counts.ProjectLinks = len(p.ProjectLinks)
+
+	for _, a := range p.ProjectAliases {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO project_name_aliases (tenant_id, project_id, alias, created_at)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (tenant_id, lower(btrim(alias))) DO NOTHING
+		`, a.TenantID, a.ProjectID, a.Alias, a.CreatedAt); err != nil {
+			return counts, apperror.Wrap(apperror.CodeInvalidArgument, "restore project alias", err)
+		}
+	}
+	counts.ProjectAliases = len(p.ProjectAliases)
 
 	for _, pm := range p.ProjectMembers {
 		if _, err := tx.Exec(ctx, `
@@ -1292,6 +1320,12 @@ func (h *Handler) exportKnowledgeBundlePayload(ctx context.Context, opts Knowled
 	}
 	linkRows.Close()
 
+	// 2c. project_name_aliases
+	p.ProjectAliases, err = exportProjectAliases(ctx, tx, tenantIDs)
+	if err != nil {
+		return p, err
+	}
+
 	// 3. project_repositories
 	repoRows, err := tx.Query(ctx, `
 		SELECT id, tenant_id, project_id, canonical_remote, workspace_path, is_primary, created_at
@@ -1467,6 +1501,36 @@ func (h *Handler) importKnowledgeBundlePayload(ctx context.Context, p KnowledgeB
 		}
 		if tag.RowsAffected() > 0 {
 			counts.ProjectLinks++
+		}
+	}
+
+	for _, a := range p.ProjectAliases {
+		targetTID := tenantIDMap[a.TenantID]
+		targetPID, ok := projectIDMap[a.ProjectID]
+		if !ok {
+			continue
+		}
+		// A former name already used by another project in the target tenant stays with that project.
+		taken, takenErr := project.ActiveNameTaken(ctx, tx, targetTID, a.Alias, targetPID)
+		if takenErr != nil {
+			return counts, takenErr
+		}
+		if taken {
+			continue
+		}
+		tag, execErr := tx.Exec(ctx, `
+			INSERT INTO project_name_aliases (tenant_id, project_id, alias, created_at)
+			SELECT $1, $2, $3, $4
+			WHERE NOT EXISTS (
+				SELECT 1 FROM projects WHERE id = $2 AND `+project.NameMatchSQL("name", "$3")+`
+			)
+			ON CONFLICT (tenant_id, lower(btrim(alias))) DO NOTHING
+		`, targetTID, targetPID, a.Alias, a.CreatedAt)
+		if execErr != nil {
+			return counts, apperror.Wrap(apperror.CodeInvalidArgument, "import project alias", execErr)
+		}
+		if tag.RowsAffected() > 0 {
+			counts.ProjectAliases++
 		}
 	}
 
@@ -1765,10 +1829,19 @@ func resolveKnowledgeProjects(
 
 		// 3. Match by name within target tenant.
 		if targetPID == uuid.Nil {
+			// Current names (active first) win over former names kept as aliases.
 			qErr := tx.QueryRow(ctx, `
-				SELECT id FROM projects
-				WHERE tenant_id = $1 AND `+project.NameMatchSQL("name", "$2")+`
-				ORDER BY (status = 'active') DESC, created_at ASC, id ASC
+				SELECT id FROM (
+					SELECT id, CASE WHEN status = 'active' THEN 0 ELSE 1 END AS rank, created_at
+					FROM projects
+					WHERE tenant_id = $1 AND `+project.NameMatchSQL("name", "$2")+`
+					UNION ALL
+					SELECT p.id, 2, p.created_at
+					FROM project_name_aliases a
+					JOIN projects p ON p.id = a.project_id
+					WHERE a.tenant_id = $1 AND `+project.NameMatchSQL("a.alias", "$2")+`
+				) matches
+				ORDER BY rank ASC, created_at ASC, id ASC
 				LIMIT 1
 			`, targetTID, proj.Name).Scan(&targetPID)
 			if qErr != nil && !errors.Is(qErr, pgx.ErrNoRows) {
@@ -1926,6 +1999,7 @@ func EncodeSnapshotArchive(payload SnapshotPayload, passphrase string, exportedA
 		ProjectMembers:      len(payload.ProjectMembers),
 		ProjectRepositories: len(payload.ProjectRepositories),
 		ProjectLinks:        len(payload.ProjectLinks),
+		ProjectAliases:      len(payload.ProjectAliases),
 		APITokens:           len(payload.APITokens),
 		Memories:            len(payload.Memories),
 		MemoryRevisions:     len(payload.MemoryRevisions),
@@ -1943,6 +2017,7 @@ func EncodeKnowledgeArchive(payload KnowledgeBundlePayload, passphrase string, e
 		Projects:            len(payload.Projects),
 		ProjectRepositories: len(payload.ProjectRepositories),
 		ProjectLinks:        len(payload.ProjectLinks),
+		ProjectAliases:      len(payload.ProjectAliases),
 		Memories:            len(payload.Memories),
 		MemoryRevisions:     len(payload.MemoryRevisions),
 	}
@@ -2274,4 +2349,22 @@ func normalizeSnapshotPermissions(p SnapshotPayload) SnapshotPayload {
 	}
 	p.APITokens = tokens
 	return p
+}
+
+// exportProjectAliases reads former project names, limited to tenantIDs when non-nil.
+func exportProjectAliases(ctx context.Context, tx pgx.Tx, tenantIDs []uuid.UUID) ([]snapshotProjectAlias, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT tenant_id, project_id, alias, created_at
+		FROM project_name_aliases
+		WHERE $1::uuid[] IS NULL OR tenant_id = ANY($1)
+		ORDER BY created_at ASC, project_id ASC, alias ASC
+	`, tenantIDs)
+	if err != nil {
+		return nil, apperror.Wrap(apperror.CodeInternalError, "export project aliases", err)
+	}
+	aliases, err := pgx.CollectRows(rows, pgx.RowToStructByPos[snapshotProjectAlias])
+	if err != nil {
+		return nil, apperror.Wrap(apperror.CodeInternalError, "scan project alias", err)
+	}
+	return aliases, nil
 }

@@ -122,6 +122,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/projects/members/batch", h.requireActiveAdmin(h.handleProjectMembersBatch))
 	mux.HandleFunc("/api/admin/projects/remotes", h.requireActiveAdmin(h.handleProjectRemotes))
 	mux.HandleFunc("/api/admin/projects/links", h.requireActiveAdmin(h.handleProjectLinks))
+	mux.HandleFunc("/api/admin/projects/aliases", h.requireActiveAdmin(h.handleProjectAliases))
 	mux.HandleFunc("/api/admin/tokens", h.requireActiveAdmin(h.handleTokens))
 	mux.HandleFunc("/api/admin/tokens/reveal", h.requireActiveAdmin(h.handleRevealToken))
 	mux.HandleFunc("/api/admin/tokens/revoke", h.requireActiveAdmin(h.handleRevokeToken))
@@ -1397,6 +1398,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			Repositories  []map[string]any `json:"repositories"`
 			Members       []map[string]any `json:"members"`
 			Links         []map[string]any `json:"links"`
+			Aliases       []string         `json:"aliases"`
 		}
 		list := make([]*projItem, 0)
 		byID := make(map[uuid.UUID]*projItem)
@@ -1409,6 +1411,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			p.Repositories = make([]map[string]any, 0)
 			p.Members = make([]map[string]any, 0)
 			p.Links = make([]map[string]any, 0)
+			p.Aliases = make([]string, 0)
 			list = append(list, &p)
 			byID[p.ID] = &p
 		}
@@ -1499,6 +1502,19 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 					}
 				},
 				what: "project links",
+			},
+			{
+				sql: `
+					SELECT project_id, alias
+					FROM project_name_aliases
+					ORDER BY created_at ASC, alias ASC`,
+				scans: []any{&pid, &note},
+				apply: func() {
+					if p, ok := byID[pid]; ok {
+						p.Aliases = append(p.Aliases, note)
+					}
+				},
+				what: "project aliases",
 			},
 		}
 		for _, dq := range detailQueries {
@@ -1738,6 +1754,10 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := tx.Exec(ctx, `UPDATE projects SET name = $2, description = $3, updated_at = now() WHERE id = $1`, pid, finalName, finalDesc); err != nil {
 			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "update project", err))
+			return
+		}
+		if err := project.RecordRename(ctx, tx, tid, pid, oldName, finalName); err != nil {
+			writeJSONError(w, err)
 			return
 		}
 		if err := tx.Commit(ctx); err != nil {

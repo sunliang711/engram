@@ -733,7 +733,7 @@ func toolDefinitions() []map[string]any {
 					},
 					"project_name": map[string]any{
 						"type":        "string",
-						"description": "Explicit name of a registered project or theme space (case-insensitive) to enter directly (mutually exclusive with project_id, remotes, and project_marker).",
+						"description": "Explicit name of a registered project or theme space (case-insensitive; a former name kept after a rename also resolves, reported as matched_by='alias') to enter directly (mutually exclusive with project_id, remotes, and project_marker).",
 					},
 					"project_marker": map[string]any{
 						"type":        "string",
