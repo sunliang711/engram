@@ -468,11 +468,24 @@ func TestV1AcceptanceSuite(t *testing.T) {
 			}
 		}
 
-		// Project A1 attempting to Read/Update Project A2's memory or Tenant B's memory by ID -> MEMORY_NOT_FOUND (no existence leak!)
-		_, err = env.svc.Read(ctxA, memory.ReadRequest{
+		// Project A1 can Read Project A2's memory directly because userA is an authorized member of Project A2,
+		// but cannot Update it from Project A1's context, and cannot Read Tenant B's memory (no existence leak).
+		crossRead, err := env.svc.Read(ctxA, memory.ReadRequest{
 			ProjectContext: discA1.ProjectContext,
 			MemoryID:       memA2.Memory.ID.String(),
 		})
+		if err != nil || crossRead.Memory.ID != memA2.Memory.ID || crossRead.Memory.ProjectName != "project-a2" {
+			t.Fatalf("expected authorized cross-project read of A2 memory, got %+v err=%v", crossRead, err)
+		}
+
+		crossTitle := "Cross-project write denied"
+		_, err = env.svc.Update(ctxA, memory.UpdateRequest{
+			ProjectContext:  discA1.ProjectContext,
+			MemoryID:        memA2.Memory.ID.String(),
+			ExpectedVersion: 1,
+			Patch:           memory.MemoryPatch{Title: &crossTitle},
+			IdempotencyKey:  "probe-a2-write",
+		}, "req-probe-a2")
 		assertAppErrorCode(t, err, apperror.CodeMemoryNotFound)
 
 		_, err = env.svc.Read(ctxA, memory.ReadRequest{
@@ -1186,11 +1199,20 @@ func TestV1AcceptanceSuite(t *testing.T) {
 	})
 
 	t.Run("Discover_ProjectIndex_Catalog_And_Global_Truncation", func(t *testing.T) {
+		projIdx := env.registerProject(t, tenantA, "project-index-catalog", nil, "git@github.com:eagle/project-index-catalog.git", "")
+		env.addProjectMember(t, projIdx, userA, "writer")
+		discIdx, err := env.svc.Discover(ctxA, memory.DiscoverRequest{
+			Remotes: []project.RemoteInput{{Name: "origin", URL: "git@github.com:eagle/project-index-catalog.git"}},
+		})
+		if err != nil {
+			t.Fatalf("discover index catalog project: %v", err)
+		}
+
 		// Add 6 non-pinned global memories and 7 non-pinned project memories across categories
 		// so global_index truncates at 5 while project_index returns all 7 with summaries.
 		for i := 0; i < 6; i++ {
 			_, err := env.svc.Create(ctxA, memory.CreateRequest{
-				ProjectContext: discA2.ProjectContext,
+				ProjectContext: discIdx.ProjectContext,
 				Scope:          "global",
 				Category:       "workflow",
 				Title:          fmt.Sprintf("Global item %d", i),
@@ -1207,7 +1229,7 @@ func TestV1AcceptanceSuite(t *testing.T) {
 				cat = "configuration"
 			}
 			_, err := env.svc.Create(ctxA, memory.CreateRequest{
-				ProjectContext: discA2.ProjectContext,
+				ProjectContext: discIdx.ProjectContext,
 				Scope:          "project",
 				Category:       cat,
 				Title:          fmt.Sprintf("Project item %d", i),
@@ -1220,10 +1242,10 @@ func TestV1AcceptanceSuite(t *testing.T) {
 		}
 
 		disc, err := env.svc.Discover(ctxA, memory.DiscoverRequest{
-			Remotes: []project.RemoteInput{{Name: "origin", URL: "git@github.com:eagle/project-a2.git"}},
+			Remotes: []project.RemoteInput{{Name: "origin", URL: "git@github.com:eagle/project-index-catalog.git"}},
 		})
 		if err != nil {
-			t.Fatalf("discover A2 after bulk create: %v", err)
+			t.Fatalf("discover index project after bulk create: %v", err)
 		}
 		if disc.GlobalIndex.TotalCount < 6 || len(disc.GlobalIndex.Recent) != 5 || !disc.GlobalIndex.Truncated {
 			t.Fatalf("expected truncated global_index with 5 recent items, got total=%d recent=%d truncated=%v",
@@ -1247,7 +1269,7 @@ func TestV1AcceptanceSuite(t *testing.T) {
 
 		// Non-active (deprecated/archived) and soft-deleted memories must be excluded from TotalCount and Truncated.
 		depCreated, err := env.svc.Create(ctxA, memory.CreateRequest{
-			ProjectContext: discA2.ProjectContext,
+			ProjectContext: discIdx.ProjectContext,
 			Scope:          "project",
 			Category:       "architecture",
 			Title:          "Deprecated project entry",
@@ -1259,7 +1281,7 @@ func TestV1AcceptanceSuite(t *testing.T) {
 		}
 		depStatus := "deprecated"
 		if _, err := env.svc.Update(ctxA, memory.UpdateRequest{
-			ProjectContext:  discA2.ProjectContext,
+			ProjectContext:  discIdx.ProjectContext,
 			MemoryID:        depCreated.Memory.ID.String(),
 			ExpectedVersion: 1,
 			Patch:           memory.MemoryPatch{Status: &depStatus},
@@ -1268,7 +1290,7 @@ func TestV1AcceptanceSuite(t *testing.T) {
 			t.Fatalf("deprecate candidate: %v", err)
 		}
 		delCreated, err := env.svc.Create(ctxA, memory.CreateRequest{
-			ProjectContext: discA2.ProjectContext,
+			ProjectContext: discIdx.ProjectContext,
 			Scope:          "project",
 			Category:       "architecture",
 			Title:          "Deleted project entry",
@@ -1279,7 +1301,7 @@ func TestV1AcceptanceSuite(t *testing.T) {
 			t.Fatalf("create deleted candidate: %v", err)
 		}
 		if _, err := env.svc.Delete(ctxA, memory.DeleteRequest{
-			ProjectContext:  discA2.ProjectContext,
+			ProjectContext:  discIdx.ProjectContext,
 			MemoryID:        delCreated.Memory.ID.String(),
 			ExpectedVersion: 1,
 			IdempotencyKey:  "idx-proj-del-op",
@@ -1290,7 +1312,7 @@ func TestV1AcceptanceSuite(t *testing.T) {
 		// Exceed 50 recent items in project_index -> capped at 50 with Truncated=true.
 		for i := 7; i < 51; i++ {
 			_, err := env.svc.Create(ctxA, memory.CreateRequest{
-				ProjectContext: discA2.ProjectContext,
+				ProjectContext: discIdx.ProjectContext,
 				Scope:          "project",
 				Category:       "architecture",
 				Title:          fmt.Sprintf("Project item %d", i),
@@ -1302,10 +1324,10 @@ func TestV1AcceptanceSuite(t *testing.T) {
 			}
 		}
 		disc51, err := env.svc.Discover(ctxA, memory.DiscoverRequest{
-			Remotes: []project.RemoteInput{{Name: "origin", URL: "git@github.com:eagle/project-a2.git"}},
+			Remotes: []project.RemoteInput{{Name: "origin", URL: "git@github.com:eagle/project-index-catalog.git"}},
 		})
 		if err != nil {
-			t.Fatalf("discover A2 with 51 recent project memories: %v", err)
+			t.Fatalf("discover index project with 51 recent project memories: %v", err)
 		}
 		if disc51.ProjectIndex == nil || disc51.ProjectIndex.TotalCount != 51 || len(disc51.ProjectIndex.Recent) != 50 || !disc51.ProjectIndex.Truncated {
 			t.Fatalf("expected truncated project_index (total=51, recent=50), got %+v", disc51.ProjectIndex)
@@ -1314,7 +1336,7 @@ func TestV1AcceptanceSuite(t *testing.T) {
 		// Exceed 10 pinned items -> capped at 10 pinned with Summary populated and Truncated=true.
 		for i := 0; i < 11; i++ {
 			_, err := env.svc.Create(ctxA, memory.CreateRequest{
-				ProjectContext: discA2.ProjectContext,
+				ProjectContext: discIdx.ProjectContext,
 				Scope:          "project",
 				Category:       "architecture",
 				Title:          fmt.Sprintf("Pinned item %d", i),
@@ -1327,10 +1349,10 @@ func TestV1AcceptanceSuite(t *testing.T) {
 			}
 		}
 		discPinned, err := env.svc.Discover(ctxA, memory.DiscoverRequest{
-			Remotes: []project.RemoteInput{{Name: "origin", URL: "git@github.com:eagle/project-a2.git"}},
+			Remotes: []project.RemoteInput{{Name: "origin", URL: "git@github.com:eagle/project-index-catalog.git"}},
 		})
 		if err != nil {
-			t.Fatalf("discover A2 with 11 pinned memories: %v", err)
+			t.Fatalf("discover index project with 11 pinned memories: %v", err)
 		}
 		if discPinned.ProjectIndex == nil || discPinned.ProjectIndex.TotalCount != 62 || len(discPinned.ProjectIndex.Pinned) != 10 || len(discPinned.ProjectIndex.Recent) != 50 || !discPinned.ProjectIndex.Truncated {
 			t.Fatalf("expected pinned cap 10 + recent cap 50 (total=62, truncated=true), got %+v", discPinned.ProjectIndex)
@@ -1353,7 +1375,7 @@ func TestV1AcceptanceSuite(t *testing.T) {
 			t.Fatalf("unexpected updated index settings: %+v", updatedSettings)
 		}
 		discCustom, err := env.svc.Discover(ctxA, memory.DiscoverRequest{
-			Remotes: []project.RemoteInput{{Name: "origin", URL: "git@github.com:eagle/project-a2.git"}},
+			Remotes: []project.RemoteInput{{Name: "origin", URL: "git@github.com:eagle/project-index-catalog.git"}},
 		})
 		if err != nil {
 			t.Fatalf("discover after updating index settings: %v", err)

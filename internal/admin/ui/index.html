@@ -358,8 +358,9 @@
             <div class="project-list-toolbar">
               <div class="filter-search">
                 <label for="project-filter-q" class="sr-only">搜索项目</label>
-                <input type="search" id="project-filter-q" placeholder="搜索项目名称或仓库地址…" />
+                <input type="search" id="project-filter-q" placeholder="搜索项目/空间名称、说明或仓库地址…" />
               </div>
+              <label class="inline-filter-label"><span>类型</span><select id="project-filter-kind"><option value="">全部</option><option value="repository">代码项目</option><option value="space">主题空间</option></select></label>
               <label id="project-filter-tenant-wrap" class="inline-filter-label"><span>租户</span><select id="project-filter-tenant"><option value="">全部</option></select></label>
             </div>
             <table id="projects-table"><thead><tr><th>项目名称</th><th>所属租户</th><th>知识条数</th><th>最近更新</th><th>仓库 / 成员</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table>
@@ -367,7 +368,7 @@
           <div id="project-forms-panel" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="register-project-title">
             <div class="modal-card">
               <div class="modal-header"><h2 id="register-project-title">注册项目</h2><button type="button" class="secondary small" id="btn-cancel-project">取消</button></div>
-              <p class="desc">项目通过 Git 仓库地址或仓库里的 <code>.engram-project</code> 标记文件识别；没有仓库地址的项目请勾选生成标记文件。</p>
+              <p class="desc">代码项目通过 Git 仓库地址或 <code>.engram-project</code> 标记文件识别；无仓库的运维、网络、排障或跨仓架构知识可创建为「主题空间」。</p>
               <form id="create-project-form">
                 <div class="form-row">
                   <div class="form-group">
@@ -375,22 +376,37 @@
                     <select id="proj-tenant" required></select>
                   </div>
                   <div class="form-group">
-                    <label for="proj-name">项目名称</label>
-                    <input type="text" id="proj-name" placeholder="例如：project-a" required />
+                    <label for="proj-kind">类型</label>
+                    <select id="proj-kind">
+                      <option value="repository">代码仓库项目</option>
+                      <option value="space">主题空间（无仓库）</option>
+                    </select>
                   </div>
                 </div>
                 <div class="form-row">
                   <div class="form-group">
-                    <label for="proj-remote">Git 仓库地址（可选）</label>
-                    <input type="text" id="proj-remote" placeholder="git@github.com:team/repo.git" />
+                    <label for="proj-name">项目 / 空间名称</label>
+                    <input type="text" id="proj-name" placeholder="例如：project-a 或 infra-network" required />
                   </div>
                   <div class="form-group">
-                    <label for="proj-workspace">Monorepo 子目录（可选）</label>
-                    <input type="text" id="proj-workspace" placeholder="例如：services/api" />
+                    <label for="proj-description">简短说明（可选）</label>
+                    <input type="text" id="proj-description" maxlength="500" placeholder="一句话说明存放什么知识，便于 Agent 识别" />
                   </div>
                 </div>
-                <div class="form-group">
-                  <label class="checkbox-label"><input type="checkbox" id="proj-with-marker" checked /> 同时生成 <code>.engram-project</code> 标记文件 UUID</label>
+                <div id="proj-repo-fields">
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="proj-remote">Git 仓库地址（可选）</label>
+                      <input type="text" id="proj-remote" placeholder="git@github.com:team/repo.git" />
+                    </div>
+                    <div class="form-group">
+                      <label for="proj-workspace">Monorepo 子目录（可选）</label>
+                      <input type="text" id="proj-workspace" placeholder="例如：services/api" />
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label class="checkbox-label"><input type="checkbox" id="proj-with-marker" checked /> 同时生成 <code>.engram-project</code> 标记文件 UUID</label>
+                  </div>
                 </div>
                 <div class="button-row confirm-actions"><button type="submit">注册项目</button></div>
               </form>
@@ -400,17 +416,19 @@
         <div id="project-detail-view" class="hidden">
           <div class="card">
             <div class="section-heading">
-              <div><p class="eyebrow">项目详情</p><div class="title-with-badge"><h2 id="project-detail-title" tabindex="-1"></h2><span id="project-detail-status" class="badge"></span></div></div>
+              <div><p class="eyebrow">项目详情</p><div class="title-with-badge"><h2 id="project-detail-title" tabindex="-1"></h2><span id="project-detail-kind" class="badge"></span><span id="project-detail-status" class="badge"></span></div></div>
               <div class="button-row" style="align-items:center;">
                 <button type="button" class="secondary small" id="btn-open-project-memories">查看知识库</button>
+                <button type="button" class="secondary small" id="btn-edit-project-desc">编辑说明</button>
                 <button type="button" class="secondary small" id="btn-rename-project">改名</button>
                 <button type="button" class="danger-outline small" id="btn-delete-project">删除</button>
               </div>
             </div>
             <p class="desc" id="project-detail-context"></p>
+            <p class="desc hidden" id="project-detail-description"></p>
             <details class="identity-details"><summary>项目标识与标记文件</summary><div id="project-identity"></div></details>
           </div>
-          <div class="card">
+          <div class="card" id="project-remotes-card">
             <h2>仓库地址</h2>
             <table id="project-remotes-table"><thead><tr><th>Git 仓库地址</th><th>Monorepo 子目录</th><th>操作</th></tr></thead><tbody></tbody></table>
               <form id="add-project-remote-form">
@@ -426,6 +444,27 @@
                 </div>
                 <button type="submit" class="small">添加仓库地址</button>
               </form>
+          </div>
+          <div class="card" id="project-links-card">
+            <h2>关联项目 / 主题空间</h2>
+            <p class="desc">建立关联后，Agent 进入本项目时会自动带出关联项的置顶摘要，并支持 <code>project_scope="related"</code> 联合检索。</p>
+            <table id="project-links-table"><thead><tr><th>关联目标</th><th>类型</th><th>关系备注</th><th>操作</th></tr></thead><tbody></tbody></table>
+            <form id="add-project-link-form" class="form-divided">
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="pl-target">选择关联目标</label>
+                  <select id="pl-target" required></select>
+                </div>
+                <div class="form-group">
+                  <label for="pl-note">关系备注（可选）</label>
+                  <input type="text" id="pl-note" maxlength="300" placeholder="例如：依赖其内网路由与 Tailscale 拓扑" />
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="checkbox-label"><input type="checkbox" id="pl-bidirectional" /> 同时建立反向关联</label>
+              </div>
+              <button type="submit" class="small">添加关联</button>
+            </form>
           </div>
           <div class="card">
             <h2>项目成员与权限</h2>
@@ -1145,6 +1184,25 @@
                   <label for="mi-summary-max-runes">索引摘要最大字数</label>
                   <input type="number" id="mi-summary-max-runes" min="0" max="500" step="1" value="100" required />
                   <small class="field-hint">每条索引附带的简短 summary 字数（0–500，默认 100；设为 0 则不返回摘要）。</small>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="mi-related-projects-limit">关联项目摘要上限（个）</label>
+                  <input type="number" id="mi-related-projects-limit" min="0" max="50" step="1" value="10" required />
+                  <small class="field-hint">进入项目时 related_projects 最多返回的关联项目/空间数（0–50，默认 10）。</small>
+                </div>
+                <div class="form-group">
+                  <label for="mi-related-pinned-limit">单个关联项目置顶上限（条）</label>
+                  <input type="number" id="mi-related-pinned-limit" min="0" max="20" step="1" value="3" required />
+                  <small class="field-hint">每个关联项目卡片最多附带的置顶摘要条数（0–20，默认 3）。</small>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="mi-global-spaces-limit">空白目录空间清单上限（个）</label>
+                  <input type="number" id="mi-global-spaces-limit" min="0" max="100" step="1" value="20" required />
+                  <small class="field-hint">global_only 模式在 spaces 中最多返回的主题空间数（0–100，默认 20）。</small>
                 </div>
               </div>
               <small class="field-hint" id="mi-updated-hint">当前使用内置默认值，修改后点击保存即可生效。</small>

@@ -133,6 +133,9 @@ test('memory index settings validate bounds, track dirty state, reset to default
     discover_global_recent_limit: 5,
     discover_pinned_limit: 10,
     index_summary_max_runes: 100,
+    discover_related_projects_limit: 10,
+    discover_related_pinned_limit: 3,
+    discover_global_spaces_limit: 20,
   };
   const context = vm.createContext({
     $, state, document: { activeElement: null },
@@ -165,6 +168,7 @@ test('memory index settings validate bounds, track dirty state, reset to default
   // Valid change enables save and submits PUT payload.
   $('mi-project-recent-limit').value = '150';
   $('mi-summary-max-runes').value = '120';
+  $('mi-global-spaces-limit').value = '30';
   assert.equal(context.canSaveMemoryIndexSettings(), true);
   $('memory-index-settings-form').events.input();
   assert.equal($('btn-mi-save').disabled, false);
@@ -176,6 +180,9 @@ test('memory index settings validate bounds, track dirty state, reset to default
     discover_global_recent_limit: 5,
     discover_pinned_limit: 10,
     index_summary_max_runes: 120,
+    discover_related_projects_limit: 10,
+    discover_related_pinned_limit: 3,
+    discover_global_spaces_limit: 30,
   });
   assert.equal($('mi-status-badge').textContent, '已自定义');
   assert.equal($('btn-mi-save').disabled, true);
@@ -190,6 +197,7 @@ test('memory index settings validate bounds, track dirty state, reset to default
   $('btn-mi-reset').events.click();
   assert.equal($('mi-project-recent-limit').value, 50);
   assert.equal($('mi-summary-max-runes').value, 100);
+  assert.equal($('mi-global-spaces-limit').value, 20);
   assert.equal($('btn-mi-save').disabled, false);
 });
 

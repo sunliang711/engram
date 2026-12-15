@@ -51,16 +51,19 @@ type IndexItem struct {
 }
 
 type MemorySummary struct {
-	ID        uuid.UUID `json:"id"`
-	Scope     string    `json:"scope"`
-	Category  string    `json:"category"`
-	Title     string    `json:"title"`
-	Summary   string    `json:"summary"`
-	Tags      []string  `json:"tags,omitempty"`
-	IsPinned  bool      `json:"is_pinned,omitempty"`
-	Status    string    `json:"status"`
-	Version   int64     `json:"version"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          uuid.UUID  `json:"id"`
+	Scope       string     `json:"scope"`
+	ProjectID   *uuid.UUID `json:"project_id,omitempty"`
+	ProjectName string     `json:"project_name,omitempty"`
+	ProjectKind string     `json:"project_kind,omitempty"`
+	Category    string     `json:"category"`
+	Title       string     `json:"title"`
+	Summary     string     `json:"summary"`
+	Tags        []string   `json:"tags,omitempty"`
+	IsPinned    bool       `json:"is_pinned,omitempty"`
+	Status      string     `json:"status"`
+	Version     int64      `json:"version"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 type MemoryDetail struct {
@@ -68,6 +71,8 @@ type MemoryDetail struct {
 	TenantID       uuid.UUID            `json:"tenant_id"`
 	Scope          string               `json:"scope"`
 	ProjectID      *uuid.UUID           `json:"project_id,omitempty"`
+	ProjectName    string               `json:"project_name,omitempty"`
+	ProjectKind    string               `json:"project_kind,omitempty"`
 	Category       string               `json:"category"`
 	Title          string               `json:"title"`
 	Content        string               `json:"content"`
@@ -95,8 +100,40 @@ type ScopeIndex struct {
 	Truncated     bool           `json:"truncated"`
 }
 
+// RelatedProjectIndex provides lightweight navigation context for a linked project or space.
+type RelatedProjectIndex struct {
+	ID            uuid.UUID      `json:"id"`
+	Name          string         `json:"name"`
+	Kind          string         `json:"kind"`
+	Description   string         `json:"description,omitempty"`
+	RelationNote  string         `json:"relation_note,omitempty"`
+	CategoryStats map[string]int `json:"category_stats"`
+	Pinned        []IndexItem    `json:"pinned"`
+	TotalCount    int            `json:"total_count"`
+}
+
+// SpaceSummary is a compact descriptor for a readable non-repository space.
+type SpaceSummary struct {
+	ID            uuid.UUID  `json:"id"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description,omitempty"`
+	Role          string     `json:"role"`
+	MemoriesCount int        `json:"memories_count"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	LastMemoryAt  *time.Time `json:"last_memory_at,omitempty"`
+}
+
+// SpaceDirectorySummary lists readable spaces returned in global_only discovery mode.
+type SpaceDirectorySummary struct {
+	Items      []SpaceSummary `json:"items"`
+	TotalCount int            `json:"total_count"`
+	Truncated  bool           `json:"truncated"`
+}
+
 // 7.1 memory_discover
 type DiscoverRequest struct {
+	ProjectID       string                `json:"project_id"`
+	ProjectName     string                `json:"project_name"`
 	ProjectMarker   string                `json:"project_marker"`
 	MarkerPath      string                `json:"marker_path"`
 	Remotes         []project.RemoteInput `json:"remotes"`
@@ -105,19 +142,23 @@ type DiscoverRequest struct {
 }
 
 type DiscoverResponse struct {
-	ProjectContext string                   `json:"project_context"`
-	Mode           string                   `json:"mode"`
-	Project        *project.ResolvedProject `json:"project,omitempty"`
-	Permissions    PermissionsInfo          `json:"permissions"`
-	GlobalIndex    ScopeIndex               `json:"global_index"`
-	ProjectIndex   *ScopeIndex              `json:"project_index,omitempty"`
-	LatestCursor   string                   `json:"latest_cursor"`
+	ProjectContext  string                   `json:"project_context"`
+	Mode            string                   `json:"mode"`
+	Project         *project.ResolvedProject `json:"project,omitempty"`
+	Permissions     PermissionsInfo          `json:"permissions"`
+	GlobalIndex     ScopeIndex               `json:"global_index"`
+	ProjectIndex    *ScopeIndex              `json:"project_index,omitempty"`
+	RelatedProjects []RelatedProjectIndex    `json:"related_projects,omitempty"`
+	Spaces          *SpaceDirectorySummary   `json:"spaces,omitempty"`
+	LatestCursor    string                   `json:"latest_cursor"`
 }
 
 // 7.2 memory_query
 type QueryRequest struct {
 	ProjectContext string   `json:"project_context"`
 	Scopes         []string `json:"scopes"`
+	ProjectScope   string   `json:"project_scope"`
+	ProjectIDs     []string `json:"project_ids"`
 	Query          string   `json:"query"`
 	Categories     []string `json:"categories"`
 	Tags           []string `json:"tags"`

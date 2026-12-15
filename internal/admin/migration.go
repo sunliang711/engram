@@ -59,6 +59,7 @@ type SnapshotCounts struct {
 	Projects            int `json:"projects"`
 	ProjectMembers      int `json:"project_members,omitempty"`
 	ProjectRepositories int `json:"project_repositories"`
+	ProjectLinks        int `json:"project_links,omitempty"`
 	APITokens           int `json:"api_tokens,omitempty"`
 	Memories            int `json:"memories"`
 	MemoryRevisions     int `json:"memory_revisions"`
@@ -82,6 +83,7 @@ type SnapshotPayload struct {
 	Projects            []snapshotProject           `json:"projects"`
 	ProjectMembers      []snapshotProjectMember     `json:"project_members"`
 	ProjectRepositories []snapshotProjectRepository `json:"project_repositories"`
+	ProjectLinks        []snapshotProjectLink       `json:"project_links,omitempty"`
 	APITokens           []snapshotAPIToken          `json:"api_tokens"`
 	Memories            []snapshotMemory            `json:"memories"`
 	MemoryRevisions     []snapshotMemoryRevision    `json:"memory_revisions"`
@@ -114,13 +116,24 @@ type snapshotTenantMember struct {
 }
 
 type snapshotProject struct {
-	ID        uuid.UUID  `json:"id"`
-	TenantID  uuid.UUID  `json:"tenant_id"`
-	Name      string     `json:"name"`
-	Marker    *uuid.UUID `json:"marker,omitempty"`
-	Status    string     `json:"status"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	ID          uuid.UUID  `json:"id"`
+	TenantID    uuid.UUID  `json:"tenant_id"`
+	Name        string     `json:"name"`
+	Kind        string     `json:"kind,omitempty"`
+	Description string     `json:"description,omitempty"`
+	Marker      *uuid.UUID `json:"marker,omitempty"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+type snapshotProjectLink struct {
+	TenantID        uuid.UUID `json:"tenant_id"`
+	SourceProjectID uuid.UUID `json:"source_project_id"`
+	TargetProjectID uuid.UUID `json:"target_project_id"`
+	RelationNote    string    `json:"relation_note,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type snapshotProjectMember struct {
@@ -226,6 +239,7 @@ type KnowledgeBundlePayload struct {
 	Tenants             []snapshotTenant            `json:"tenants"`
 	Projects            []snapshotProject           `json:"projects"`
 	ProjectRepositories []snapshotProjectRepository `json:"project_repositories"`
+	ProjectLinks        []snapshotProjectLink       `json:"project_links,omitempty"`
 	Memories            []knowledgeMemory           `json:"memories"`
 	MemoryRevisions     []knowledgeMemoryRevision   `json:"memory_revisions"`
 }
@@ -678,17 +692,32 @@ func (h *Handler) exportSnapshotPayload(ctx context.Context, includeRawTokens bo
 	rows.Close()
 
 	// 4. projects
-	rows, err = tx.Query(ctx, `SELECT id, tenant_id, name, marker, status, created_at, updated_at FROM projects ORDER BY created_at ASC, id ASC`)
+	rows, err = tx.Query(ctx, `SELECT id, tenant_id, name, kind, description, marker, status, created_at, updated_at FROM projects ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return p, apperror.Wrap(apperror.CodeInternalError, "export projects", err)
 	}
 	for rows.Next() {
 		var row snapshotProject
-		if err := rows.Scan(&row.ID, &row.TenantID, &row.Name, &row.Marker, &row.Status, &row.CreatedAt, &row.UpdatedAt); err != nil {
+		if err := rows.Scan(&row.ID, &row.TenantID, &row.Name, &row.Kind, &row.Description, &row.Marker, &row.Status, &row.CreatedAt, &row.UpdatedAt); err != nil {
 			rows.Close()
 			return p, apperror.Wrap(apperror.CodeInternalError, "scan project", err)
 		}
 		p.Projects = append(p.Projects, row)
+	}
+	rows.Close()
+
+	// 4b. project_links
+	rows, err = tx.Query(ctx, `SELECT tenant_id, source_project_id, target_project_id, relation_note, created_at, updated_at FROM project_links ORDER BY created_at ASC, source_project_id ASC, target_project_id ASC`)
+	if err != nil {
+		return p, apperror.Wrap(apperror.CodeInternalError, "export project_links", err)
+	}
+	for rows.Next() {
+		var row snapshotProjectLink
+		if err := rows.Scan(&row.TenantID, &row.SourceProjectID, &row.TargetProjectID, &row.RelationNote, &row.CreatedAt, &row.UpdatedAt); err != nil {
+			rows.Close()
+			return p, apperror.Wrap(apperror.CodeInternalError, "scan project_link", err)
+		}
+		p.ProjectLinks = append(p.ProjectLinks, row)
 	}
 	rows.Close()
 
@@ -849,6 +878,7 @@ func (h *Handler) importSnapshotPayload(ctx context.Context, p SnapshotPayload, 
 			memory_events,
 			memory_revisions,
 			memories,
+			project_links,
 			project_repositories,
 			project_members,
 			projects,
@@ -892,14 +922,29 @@ func (h *Handler) importSnapshotPayload(ctx context.Context, p SnapshotPayload, 
 	counts.TenantMembers = len(p.TenantMembers)
 
 	for _, proj := range p.Projects {
+		kind := proj.Kind
+		if kind != project.KindRepository && kind != project.KindSpace {
+			kind = project.KindRepository
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO projects (id, tenant_id, name, marker, status, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-		`, proj.ID, proj.TenantID, proj.Name, proj.Marker, proj.Status, proj.CreatedAt, proj.UpdatedAt); err != nil {
+			INSERT INTO projects (id, tenant_id, name, kind, description, marker, status, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		`, proj.ID, proj.TenantID, proj.Name, kind, proj.Description, proj.Marker, proj.Status, proj.CreatedAt, proj.UpdatedAt); err != nil {
 			return counts, apperror.Wrap(apperror.CodeInvalidArgument, "restore project "+proj.ID.String(), err)
 		}
 	}
 	counts.Projects = len(p.Projects)
+
+	for _, link := range p.ProjectLinks {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO project_links (tenant_id, source_project_id, target_project_id, relation_note, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (source_project_id, target_project_id) DO NOTHING
+		`, link.TenantID, link.SourceProjectID, link.TargetProjectID, link.RelationNote, link.CreatedAt, link.UpdatedAt); err != nil {
+			return counts, apperror.Wrap(apperror.CodeInvalidArgument, "restore project_link", err)
+		}
+	}
+	counts.ProjectLinks = len(p.ProjectLinks)
 
 	for _, pm := range p.ProjectMembers {
 		if _, err := tx.Exec(ctx, `
@@ -1196,7 +1241,7 @@ func (h *Handler) exportKnowledgeBundlePayload(ctx context.Context, opts Knowled
 
 	// 2. projects
 	projRows, err := tx.Query(ctx, `
-		SELECT id, tenant_id, name, marker, status, created_at, updated_at
+		SELECT id, tenant_id, name, kind, description, marker, status, created_at, updated_at
 		FROM projects
 		WHERE tenant_id = ANY($1)
 		ORDER BY created_at ASC, id ASC
@@ -1206,13 +1251,33 @@ func (h *Handler) exportKnowledgeBundlePayload(ctx context.Context, opts Knowled
 	}
 	for projRows.Next() {
 		var row snapshotProject
-		if err := projRows.Scan(&row.ID, &row.TenantID, &row.Name, &row.Marker, &row.Status, &row.CreatedAt, &row.UpdatedAt); err != nil {
+		if err := projRows.Scan(&row.ID, &row.TenantID, &row.Name, &row.Kind, &row.Description, &row.Marker, &row.Status, &row.CreatedAt, &row.UpdatedAt); err != nil {
 			projRows.Close()
 			return p, apperror.Wrap(apperror.CodeInternalError, "scan bundle project", err)
 		}
 		p.Projects = append(p.Projects, row)
 	}
 	projRows.Close()
+
+	// 2b. project_links
+	linkRows, err := tx.Query(ctx, `
+		SELECT tenant_id, source_project_id, target_project_id, relation_note, created_at, updated_at
+		FROM project_links
+		WHERE tenant_id = ANY($1)
+		ORDER BY created_at ASC, source_project_id ASC, target_project_id ASC
+	`, tenantIDs)
+	if err != nil {
+		return p, apperror.Wrap(apperror.CodeInternalError, "export bundle project_links", err)
+	}
+	for linkRows.Next() {
+		var row snapshotProjectLink
+		if err := linkRows.Scan(&row.TenantID, &row.SourceProjectID, &row.TargetProjectID, &row.RelationNote, &row.CreatedAt, &row.UpdatedAt); err != nil {
+			linkRows.Close()
+			return p, apperror.Wrap(apperror.CodeInternalError, "scan bundle project_link", err)
+		}
+		p.ProjectLinks = append(p.ProjectLinks, row)
+	}
+	linkRows.Close()
 
 	// 3. project_repositories
 	repoRows, err := tx.Query(ctx, `
@@ -1371,6 +1436,26 @@ func (h *Handler) importKnowledgeBundlePayload(ctx context.Context, p KnowledgeB
 	counts.ProjectsCreated = len(projCreated)
 	counts.Projects = counts.ProjectsMatched + counts.ProjectsCreated
 	counts.ProjectRepositories = repoInserted
+
+	for _, link := range p.ProjectLinks {
+		targetTID := tenantIDMap[link.TenantID]
+		srcPID, okSrc := projectIDMap[link.SourceProjectID]
+		dstPID, okDst := projectIDMap[link.TargetProjectID]
+		if !okSrc || !okDst || srcPID == dstPID {
+			continue
+		}
+		tag, execErr := tx.Exec(ctx, `
+			INSERT INTO project_links (tenant_id, source_project_id, target_project_id, relation_note, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (source_project_id, target_project_id) DO NOTHING
+		`, targetTID, srcPID, dstPID, link.RelationNote, link.CreatedAt, link.UpdatedAt)
+		if execErr != nil {
+			return counts, apperror.Wrap(apperror.CodeInvalidArgument, "import project_link", execErr)
+		}
+		if tag.RowsAffected() > 0 {
+			counts.ProjectLinks++
+		}
+	}
 
 	revsByMem := make(map[uuid.UUID][]knowledgeMemoryRevision)
 	for _, rev := range p.MemoryRevisions {
@@ -1699,10 +1784,14 @@ func resolveKnowledgeProjects(
 			if status != "active" && status != "disabled" {
 				status = "active"
 			}
+			kind := proj.Kind
+			if kind != project.KindRepository && kind != project.KindSpace {
+				kind = project.KindRepository
+			}
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO projects (id, tenant_id, name, marker, status, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7)
-			`, newPID, targetTID, proj.Name, marker, status, proj.CreatedAt, proj.UpdatedAt); err != nil {
+				INSERT INTO projects (id, tenant_id, name, kind, description, marker, status, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			`, newPID, targetTID, proj.Name, kind, proj.Description, marker, status, proj.CreatedAt, proj.UpdatedAt); err != nil {
 				return nil, nil, nil, 0, apperror.Wrap(apperror.CodeInvalidArgument, "create project "+proj.Name, err)
 			}
 			targetPID = newPID
@@ -1823,6 +1912,7 @@ func EncodeSnapshotArchive(payload SnapshotPayload, passphrase string, exportedA
 		Projects:            len(payload.Projects),
 		ProjectMembers:      len(payload.ProjectMembers),
 		ProjectRepositories: len(payload.ProjectRepositories),
+		ProjectLinks:        len(payload.ProjectLinks),
 		APITokens:           len(payload.APITokens),
 		Memories:            len(payload.Memories),
 		MemoryRevisions:     len(payload.MemoryRevisions),
@@ -1839,6 +1929,7 @@ func EncodeKnowledgeArchive(payload KnowledgeBundlePayload, passphrase string, e
 		Tenants:             len(payload.Tenants),
 		Projects:            len(payload.Projects),
 		ProjectRepositories: len(payload.ProjectRepositories),
+		ProjectLinks:        len(payload.ProjectLinks),
 		Memories:            len(payload.Memories),
 		MemoryRevisions:     len(payload.MemoryRevisions),
 	}

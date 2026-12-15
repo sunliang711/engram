@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"engram/internal/apperror"
 
@@ -17,8 +18,10 @@ type RemoteInput struct {
 	URL  string `json:"url"`
 }
 
-// DiscoverInput contains the repository identity sent to memory_discover.
+// DiscoverInput contains the repository or explicit project/space identity sent to memory_discover.
 type DiscoverInput struct {
+	ProjectID       string        `json:"project_id"`
+	ProjectName     string        `json:"project_name"`
 	ProjectMarker   string        `json:"project_marker"`
 	MarkerPath      string        `json:"marker_path"`
 	Remotes         []RemoteInput `json:"remotes"`
@@ -26,11 +29,13 @@ type DiscoverInput struct {
 	AllowGlobalOnly bool          `json:"allow_global_only"`
 }
 
-// ResolvedProject represents a project matched by Resolver.
+// ResolvedProject represents a project or space matched by Resolver.
 type ResolvedProject struct {
 	ID            uuid.UUID  `json:"id"`
 	TenantID      uuid.UUID  `json:"tenant_id"`
 	Name          string     `json:"name"`
+	Kind          string     `json:"kind"`
+	Description   string     `json:"description,omitempty"`
 	Marker        *uuid.UUID `json:"marker,omitempty"`
 	MatchedBy     string     `json:"matched_by"`
 	WorkspacePath string     `json:"workspace_path,omitempty"`
@@ -47,14 +52,66 @@ func NewResolver(pool *pgxpool.Pool) *Resolver {
 type repoCandidate struct {
 	projectID       uuid.UUID
 	projectName     string
+	projectKind     string
+	projectDesc     string
 	projectMarker   *uuid.UUID
 	canonicalRemote string
 	workspacePath   string
 	isPrimary       bool
 }
 
-// Resolve identifies the project within tenantID according to Section 5.1 rules.
+// Resolve identifies the project or space within tenantID.
 func (r *Resolver) Resolve(ctx context.Context, tenantID uuid.UUID, in DiscoverInput) (*ResolvedProject, error) {
+	explicitID := strings.TrimSpace(in.ProjectID)
+	explicitName := strings.TrimSpace(in.ProjectName)
+	hasExplicit := explicitID != "" || explicitName != ""
+	hasRepoIdentity := strings.TrimSpace(in.ProjectMarker) != "" || len(in.Remotes) > 0 || strings.TrimSpace(in.WorkspacePath) != "" || strings.TrimSpace(in.MarkerPath) != ""
+
+	if explicitID != "" && explicitName != "" {
+		return nil, apperror.New(apperror.CodeInvalidArgument, "provide either project_id or project_name, not both")
+	}
+	if hasExplicit && hasRepoIdentity {
+		return nil, apperror.New(apperror.CodeInvalidArgument, "project_id/project_name cannot be combined with remotes, project_marker, workspace_path, or marker_path")
+	}
+
+	if explicitID != "" {
+		pid, err := uuid.Parse(explicitID)
+		if err != nil {
+			return nil, apperror.New(apperror.CodeInvalidArgument, "invalid project_id uuid")
+		}
+		var p ResolvedProject
+		err = r.pool.QueryRow(ctx, `
+			SELECT id, tenant_id, name, kind, description, marker
+			FROM projects
+			WHERE tenant_id = $1 AND id = $2 AND status = 'active'
+		`, tenantID, pid).Scan(&p.ID, &p.TenantID, &p.Name, &p.Kind, &p.Description, &p.Marker)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, apperror.New(apperror.CodeProjectNotRegistered, "project or space is not registered")
+			}
+			return nil, apperror.Wrap(apperror.CodeInternalError, "query project by id", err)
+		}
+		p.MatchedBy = "id"
+		return &p, nil
+	}
+
+	if explicitName != "" {
+		var p ResolvedProject
+		err := r.pool.QueryRow(ctx, `
+			SELECT id, tenant_id, name, kind, description, marker
+			FROM projects
+			WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND status = 'active'
+		`, tenantID, explicitName).Scan(&p.ID, &p.TenantID, &p.Name, &p.Kind, &p.Description, &p.Marker)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, apperror.New(apperror.CodeProjectNotRegistered, "project or space is not registered")
+			}
+			return nil, apperror.Wrap(apperror.CodeInternalError, "query project by name", err)
+		}
+		p.MatchedBy = "name"
+		return &p, nil
+	}
+
 	wsPath, err := NormalizeRelPath(in.WorkspacePath)
 	if err != nil {
 		return nil, err
@@ -76,10 +133,10 @@ func (r *Resolver) Resolve(ctx context.Context, tenantID uuid.UUID, in DiscoverI
 		}
 		var p ResolvedProject
 		err = r.pool.QueryRow(ctx, `
-			SELECT id, tenant_id, name, marker
+			SELECT id, tenant_id, name, kind, description, marker
 			FROM projects
 			WHERE tenant_id = $1 AND marker = $2 AND status = 'active'
-		`, tenantID, markerUUID).Scan(&p.ID, &p.TenantID, &p.Name, &p.Marker)
+		`, tenantID, markerUUID).Scan(&p.ID, &p.TenantID, &p.Name, &p.Kind, &p.Description, &p.Marker)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, apperror.Wrap(apperror.CodeInternalError, "query project by marker", err)
 		}
@@ -114,7 +171,7 @@ func (r *Resolver) Resolve(ctx context.Context, tenantID uuid.UUID, in DiscoverI
 
 		if len(canonicalList) > 0 {
 			rows, err := r.pool.Query(ctx, `
-				SELECT p.id, p.name, p.marker, pr.canonical_remote, pr.workspace_path, pr.is_primary
+				SELECT p.id, p.name, p.kind, p.description, p.marker, pr.canonical_remote, pr.workspace_path, pr.is_primary
 				FROM project_repositories pr
 				JOIN projects p ON p.id = pr.project_id
 				WHERE pr.tenant_id = $1
@@ -129,7 +186,7 @@ func (r *Resolver) Resolve(ctx context.Context, tenantID uuid.UUID, in DiscoverI
 			var matched []repoCandidate
 			for rows.Next() {
 				var c repoCandidate
-				if err := rows.Scan(&c.projectID, &c.projectName, &c.projectMarker, &c.canonicalRemote, &c.workspacePath, &c.isPrimary); err != nil {
+				if err := rows.Scan(&c.projectID, &c.projectName, &c.projectKind, &c.projectDesc, &c.projectMarker, &c.canonicalRemote, &c.workspacePath, &c.isPrimary); err != nil {
 					return nil, apperror.Wrap(apperror.CodeInternalError, "scan project repository", err)
 				}
 				if PathMatchesPrefix(wsPath, c.workspacePath) {
@@ -171,6 +228,8 @@ func (r *Resolver) Resolve(ctx context.Context, tenantID uuid.UUID, in DiscoverI
 						ID:            winner.projectID,
 						TenantID:      tenantID,
 						Name:          winner.projectName,
+						Kind:          winner.projectKind,
+						Description:   winner.projectDesc,
 						Marker:        winner.projectMarker,
 						MatchedBy:     "remote",
 						WorkspacePath: winner.workspacePath,

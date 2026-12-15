@@ -13,43 +13,61 @@ import (
 )
 
 const (
-	DefaultDiscoverPinnedLimit        = 10
-	DefaultDiscoverGlobalRecentLimit  = 5
-	DefaultDiscoverProjectRecentLimit = 50
-	DefaultIndexSummaryMaxRunes       = 100
+	DefaultDiscoverPinnedLimit          = 10
+	DefaultDiscoverGlobalRecentLimit    = 5
+	DefaultDiscoverProjectRecentLimit   = 50
+	DefaultIndexSummaryMaxRunes         = 100
+	DefaultDiscoverRelatedProjectsLimit = 10
+	DefaultDiscoverRelatedPinnedLimit   = 3
+	DefaultDiscoverGlobalSpacesLimit    = 20
 
-	MinDiscoverLimit       = 1
-	MaxDiscoverPinnedLimit = 100
-	MaxDiscoverGlobalLimit = 200
-	MaxDiscoverProjLimit   = 500
-	MinIndexSummaryRunes   = 0
-	MaxIndexSummaryRunes   = 500
+	MinDiscoverLimit                = 1
+	MaxDiscoverPinnedLimit          = 100
+	MaxDiscoverGlobalLimit          = 200
+	MaxDiscoverProjLimit            = 500
+	MinIndexSummaryRunes            = 0
+	MaxIndexSummaryRunes            = 500
+	MinDiscoverRelatedProjectsLimit = 0
+	MaxDiscoverRelatedProjectsLimit = 50
+	MinDiscoverRelatedPinnedLimit   = 0
+	MaxDiscoverRelatedPinnedLimit   = 20
+	MinDiscoverGlobalSpacesLimit    = 0
+	MaxDiscoverGlobalSpacesLimit    = 100
 )
 
 // IndexSettings configures the scope index bounds returned by memory_discover.
 type IndexSettings struct {
-	DiscoverPinnedLimit        int        `json:"discover_pinned_limit"`
-	DiscoverGlobalRecentLimit  int        `json:"discover_global_recent_limit"`
-	DiscoverProjectRecentLimit int        `json:"discover_project_recent_limit"`
-	IndexSummaryMaxRunes       int        `json:"index_summary_max_runes"`
-	UpdatedAt                  *time.Time `json:"updated_at,omitempty"`
+	DiscoverPinnedLimit          int        `json:"discover_pinned_limit"`
+	DiscoverGlobalRecentLimit    int        `json:"discover_global_recent_limit"`
+	DiscoverProjectRecentLimit   int        `json:"discover_project_recent_limit"`
+	IndexSummaryMaxRunes         int        `json:"index_summary_max_runes"`
+	DiscoverRelatedProjectsLimit int        `json:"discover_related_projects_limit"`
+	DiscoverRelatedPinnedLimit   int        `json:"discover_related_pinned_limit"`
+	DiscoverGlobalSpacesLimit    int        `json:"discover_global_spaces_limit"`
+	UpdatedAt                    *time.Time `json:"updated_at,omitempty"`
 }
 
 // UpdateIndexSettingsRequest updates one or more persistent discovery index settings.
 type UpdateIndexSettingsRequest struct {
-	DiscoverPinnedLimit        *int `json:"discover_pinned_limit"`
-	DiscoverGlobalRecentLimit  *int `json:"discover_global_recent_limit"`
-	DiscoverProjectRecentLimit *int `json:"discover_project_recent_limit"`
-	IndexSummaryMaxRunes       *int `json:"index_summary_max_runes"`
+	DiscoverPinnedLimit          *int `json:"discover_pinned_limit"`
+	DiscoverGlobalRecentLimit    *int `json:"discover_global_recent_limit"`
+	DiscoverProjectRecentLimit   *int `json:"discover_project_recent_limit"`
+	IndexSummaryMaxRunes         *int `json:"index_summary_max_runes"`
+	DiscoverRelatedProjectsLimit *int `json:"discover_related_projects_limit"`
+	DiscoverRelatedPinnedLimit   *int `json:"discover_related_pinned_limit"`
+	DiscoverGlobalSpacesLimit    *int `json:"discover_global_spaces_limit"`
 }
 
 // DefaultIndexSettings returns the built-in discovery index defaults.
 func DefaultIndexSettings() IndexSettings {
 	return IndexSettings{
-		DiscoverPinnedLimit:        DefaultDiscoverPinnedLimit,
-		DiscoverGlobalRecentLimit:  DefaultDiscoverGlobalRecentLimit,
-		DiscoverProjectRecentLimit: DefaultDiscoverProjectRecentLimit,
-		IndexSummaryMaxRunes:       DefaultIndexSummaryMaxRunes,
+		DiscoverPinnedLimit:          DefaultDiscoverPinnedLimit,
+		DiscoverGlobalRecentLimit:    DefaultDiscoverGlobalRecentLimit,
+		DiscoverProjectRecentLimit:   DefaultDiscoverProjectRecentLimit,
+		IndexSummaryMaxRunes:         DefaultIndexSummaryMaxRunes,
+		DiscoverRelatedProjectsLimit: DefaultDiscoverRelatedProjectsLimit,
+		DiscoverRelatedPinnedLimit:   DefaultDiscoverRelatedPinnedLimit,
+		DiscoverGlobalSpacesLimit:    DefaultDiscoverGlobalSpacesLimit,
 	}
 }
 
@@ -67,6 +85,15 @@ func (s IndexSettings) Validate() error {
 	if s.IndexSummaryMaxRunes < MinIndexSummaryRunes || s.IndexSummaryMaxRunes > MaxIndexSummaryRunes {
 		return apperror.New(apperror.CodeInvalidArgument, fmt.Sprintf("index_summary_max_runes must be between %d and %d", MinIndexSummaryRunes, MaxIndexSummaryRunes))
 	}
+	if s.DiscoverRelatedProjectsLimit < MinDiscoverRelatedProjectsLimit || s.DiscoverRelatedProjectsLimit > MaxDiscoverRelatedProjectsLimit {
+		return apperror.New(apperror.CodeInvalidArgument, fmt.Sprintf("discover_related_projects_limit must be between %d and %d", MinDiscoverRelatedProjectsLimit, MaxDiscoverRelatedProjectsLimit))
+	}
+	if s.DiscoverRelatedPinnedLimit < MinDiscoverRelatedPinnedLimit || s.DiscoverRelatedPinnedLimit > MaxDiscoverRelatedPinnedLimit {
+		return apperror.New(apperror.CodeInvalidArgument, fmt.Sprintf("discover_related_pinned_limit must be between %d and %d", MinDiscoverRelatedPinnedLimit, MaxDiscoverRelatedPinnedLimit))
+	}
+	if s.DiscoverGlobalSpacesLimit < MinDiscoverGlobalSpacesLimit || s.DiscoverGlobalSpacesLimit > MaxDiscoverGlobalSpacesLimit {
+		return apperror.New(apperror.CodeInvalidArgument, fmt.Sprintf("discover_global_spaces_limit must be between %d and %d", MinDiscoverGlobalSpacesLimit, MaxDiscoverGlobalSpacesLimit))
+	}
 	return nil
 }
 
@@ -79,7 +106,8 @@ func (s *Service) GetIndexSettings(ctx context.Context) (IndexSettings, error) {
 
 	var updatedAt pgtype.Timestamptz
 	err := s.pool.QueryRow(ctx, `
-		SELECT discover_pinned_limit, discover_global_recent_limit, discover_project_recent_limit, index_summary_max_runes, updated_at
+		SELECT discover_pinned_limit, discover_global_recent_limit, discover_project_recent_limit, index_summary_max_runes,
+		       discover_related_projects_limit, discover_related_pinned_limit, discover_global_spaces_limit, updated_at
 		FROM memory_index_settings
 		WHERE id = 'default'
 	`).Scan(
@@ -87,6 +115,9 @@ func (s *Service) GetIndexSettings(ctx context.Context) (IndexSettings, error) {
 		&settings.DiscoverGlobalRecentLimit,
 		&settings.DiscoverProjectRecentLimit,
 		&settings.IndexSummaryMaxRunes,
+		&settings.DiscoverRelatedProjectsLimit,
+		&settings.DiscoverRelatedPinnedLimit,
+		&settings.DiscoverGlobalSpacesLimit,
 		&updatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -107,7 +138,10 @@ func (s *Service) UpdateIndexSettings(ctx context.Context, req UpdateIndexSettin
 	if req.DiscoverPinnedLimit == nil &&
 		req.DiscoverGlobalRecentLimit == nil &&
 		req.DiscoverProjectRecentLimit == nil &&
-		req.IndexSummaryMaxRunes == nil {
+		req.IndexSummaryMaxRunes == nil &&
+		req.DiscoverRelatedProjectsLimit == nil &&
+		req.DiscoverRelatedPinnedLimit == nil &&
+		req.DiscoverGlobalSpacesLimit == nil {
 		return IndexSettings{}, apperror.New(apperror.CodeInvalidArgument, "at least one setting field must be provided")
 	}
 	if s == nil || s.pool == nil {
@@ -128,7 +162,8 @@ func (s *Service) UpdateIndexSettings(ctx context.Context, req UpdateIndexSettin
 
 	current := DefaultIndexSettings()
 	if err := tx.QueryRow(ctx, `
-		SELECT discover_pinned_limit, discover_global_recent_limit, discover_project_recent_limit, index_summary_max_runes
+		SELECT discover_pinned_limit, discover_global_recent_limit, discover_project_recent_limit, index_summary_max_runes,
+		       discover_related_projects_limit, discover_related_pinned_limit, discover_global_spaces_limit
 		FROM memory_index_settings
 		WHERE id = 'default'
 		FOR UPDATE
@@ -137,6 +172,9 @@ func (s *Service) UpdateIndexSettings(ctx context.Context, req UpdateIndexSettin
 		&current.DiscoverGlobalRecentLimit,
 		&current.DiscoverProjectRecentLimit,
 		&current.IndexSummaryMaxRunes,
+		&current.DiscoverRelatedProjectsLimit,
+		&current.DiscoverRelatedPinnedLimit,
+		&current.DiscoverGlobalSpacesLimit,
 	); err != nil {
 		return IndexSettings{}, apperror.Wrap(apperror.CodeInternalError, "lock memory index settings", err)
 	}
@@ -153,6 +191,15 @@ func (s *Service) UpdateIndexSettings(ctx context.Context, req UpdateIndexSettin
 	if req.IndexSummaryMaxRunes != nil {
 		current.IndexSummaryMaxRunes = *req.IndexSummaryMaxRunes
 	}
+	if req.DiscoverRelatedProjectsLimit != nil {
+		current.DiscoverRelatedProjectsLimit = *req.DiscoverRelatedProjectsLimit
+	}
+	if req.DiscoverRelatedPinnedLimit != nil {
+		current.DiscoverRelatedPinnedLimit = *req.DiscoverRelatedPinnedLimit
+	}
+	if req.DiscoverGlobalSpacesLimit != nil {
+		current.DiscoverGlobalSpacesLimit = *req.DiscoverGlobalSpacesLimit
+	}
 	if err := current.Validate(); err != nil {
 		return IndexSettings{}, err
 	}
@@ -164,6 +211,9 @@ func (s *Service) UpdateIndexSettings(ctx context.Context, req UpdateIndexSettin
 		    discover_global_recent_limit = $2,
 		    discover_project_recent_limit = $3,
 		    index_summary_max_runes = $4,
+		    discover_related_projects_limit = $5,
+		    discover_related_pinned_limit = $6,
+		    discover_global_spaces_limit = $7,
 		    updated_at = now()
 		WHERE id = 'default'
 		RETURNING updated_at
@@ -172,6 +222,9 @@ func (s *Service) UpdateIndexSettings(ctx context.Context, req UpdateIndexSettin
 		current.DiscoverGlobalRecentLimit,
 		current.DiscoverProjectRecentLimit,
 		current.IndexSummaryMaxRunes,
+		current.DiscoverRelatedProjectsLimit,
+		current.DiscoverRelatedPinnedLimit,
+		current.DiscoverGlobalSpacesLimit,
 	).Scan(&updatedAt)
 	if err != nil {
 		return IndexSettings{}, apperror.Wrap(apperror.CodeInternalError, "save memory index settings", err)

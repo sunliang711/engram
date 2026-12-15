@@ -121,6 +121,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/projects/members", h.requireActiveAdmin(h.handleProjectMembers))
 	mux.HandleFunc("/api/admin/projects/members/batch", h.requireActiveAdmin(h.handleProjectMembersBatch))
 	mux.HandleFunc("/api/admin/projects/remotes", h.requireActiveAdmin(h.handleProjectRemotes))
+	mux.HandleFunc("/api/admin/projects/links", h.requireActiveAdmin(h.handleProjectLinks))
 	mux.HandleFunc("/api/admin/tokens", h.requireActiveAdmin(h.handleTokens))
 	mux.HandleFunc("/api/admin/tokens/reveal", h.requireActiveAdmin(h.handleRevealToken))
 	mux.HandleFunc("/api/admin/tokens/revoke", h.requireActiveAdmin(h.handleRevokeToken))
@@ -757,7 +758,7 @@ func findActiveProjectByName(ctx context.Context, q interface {
 	var id uuid.UUID
 	err := q.QueryRow(ctx, `
 		SELECT id FROM projects
-		WHERE tenant_id = $1 AND name = $2 AND status = 'active'
+		WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND status = 'active'
 		ORDER BY created_at ASC, id ASC
 		LIMIT 1
 	`, tenantID, name).Scan(&id)
@@ -1381,7 +1382,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		rows, err := h.pool.Query(ctx, `
-			SELECT p.id, p.tenant_id, t.name, p.name, p.marker, p.status, p.created_at
+			SELECT p.id, p.tenant_id, t.name, p.name, p.kind, p.description, p.marker, p.status, p.created_at
 			FROM projects p
 			JOIN tenants t ON t.id = p.tenant_id
 			ORDER BY p.created_at DESC
@@ -1397,6 +1398,8 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			TenantID      uuid.UUID        `json:"tenant_id"`
 			TenantName    string           `json:"tenant_name"`
 			Name          string           `json:"name"`
+			Kind          string           `json:"kind"`
+			Description   string           `json:"description"`
 			Marker        *uuid.UUID       `json:"marker,omitempty"`
 			Status        string           `json:"status"`
 			CreatedAt     time.Time        `json:"created_at"`
@@ -1404,17 +1407,19 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			LastMemoryAt  *time.Time       `json:"last_memory_at,omitempty"`
 			Repositories  []map[string]any `json:"repositories"`
 			Members       []map[string]any `json:"members"`
+			Links         []map[string]any `json:"links"`
 		}
 		list := make([]*projItem, 0)
 		byID := make(map[uuid.UUID]*projItem)
 		for rows.Next() {
 			var p projItem
-			if err := rows.Scan(&p.ID, &p.TenantID, &p.TenantName, &p.Name, &p.Marker, &p.Status, &p.CreatedAt); err != nil {
+			if err := rows.Scan(&p.ID, &p.TenantID, &p.TenantName, &p.Name, &p.Kind, &p.Description, &p.Marker, &p.Status, &p.CreatedAt); err != nil {
 				writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "scan project", err))
 				return
 			}
 			p.Repositories = make([]map[string]any, 0)
 			p.Members = make([]map[string]any, 0)
+			p.Links = make([]map[string]any, 0)
 			list = append(list, &p)
 			byID[p.ID] = &p
 		}
@@ -1487,12 +1492,40 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		linkRows, err := h.pool.Query(ctx, `
+			SELECT pl.source_project_id, pl.target_project_id, tp.name, tp.kind, pl.relation_note, pl.updated_at
+			FROM project_links pl
+			JOIN projects tp ON tp.id = pl.target_project_id
+			ORDER BY tp.name ASC, tp.id ASC
+		`)
+		if err == nil {
+			defer linkRows.Close()
+			for linkRows.Next() {
+				var srcID, dstID uuid.UUID
+				var dstName, dstKind, note string
+				var updAt time.Time
+				if err := linkRows.Scan(&srcID, &dstID, &dstName, &dstKind, &note, &updAt); err == nil {
+					if p, ok := byID[srcID]; ok {
+						p.Links = append(p.Links, map[string]any{
+							"target_project_id":   dstID,
+							"target_project_name": dstName,
+							"target_project_kind": dstKind,
+							"relation_note":       note,
+							"updated_at":          updAt,
+						})
+					}
+				}
+			}
+		}
+
 		writeJSON(w, http.StatusOK, map[string]any{"items": list})
 
 	case http.MethodPost:
 		var req struct {
 			TenantID      string `json:"tenant_id"`
 			Name          string `json:"name"`
+			Kind          string `json:"kind"`
+			Description   string `json:"description"`
 			RemoteURL     string `json:"remote_url"`
 			WorkspacePath string `json:"workspace_path"`
 			WithMarker    bool   `json:"with_marker"`
@@ -1510,6 +1543,16 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "project name is required"))
 			return
 		}
+		kind, err := project.NormalizeKind(req.Kind)
+		if err != nil {
+			writeJSONError(w, err)
+			return
+		}
+		desc, err := project.NormalizeDescription(req.Description)
+		if err != nil {
+			writeJSONError(w, err)
+			return
+		}
 		wsPath, err := project.NormalizeRelPath(req.WorkspacePath)
 		if err != nil {
 			writeJSONError(w, err)
@@ -1523,9 +1566,18 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if kind == project.KindSpace && (canonRemote != "" || wsPath != "") {
+			writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "spaces do not bind Git remotes or workspace_path"))
+			return
+		}
 
 		var marker *uuid.UUID
-		if req.WithMarker || canonRemote == "" {
+		if kind == project.KindRepository {
+			if req.WithMarker || canonRemote == "" {
+				m := uuid.New()
+				marker = &m
+			}
+		} else if req.WithMarker {
 			m := uuid.New()
 			marker = &m
 		}
@@ -1546,15 +1598,15 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, err)
 			return
 		} else if existing != uuid.Nil {
-			writeJSON(w, http.StatusConflict, map[string]any{"code": "PROJECT_EXISTS", "message": "该租户下已有同名项目；如需关联新的仓库地址，请在已有项目上添加仓库映射。"})
+			writeJSON(w, http.StatusConflict, map[string]any{"code": "PROJECT_EXISTS", "message": "该租户下已有同名项目或主题空间；如需关联新的仓库地址，请在已有项目上添加仓库映射。"})
 			return
 		}
 
 		projID := uuid.New()
 		_, err = tx.Exec(ctx, `
-			INSERT INTO projects (id, tenant_id, name, marker, status)
-			VALUES ($1, $2, $3, $4, 'active')
-		`, projID, tid, strings.TrimSpace(req.Name), marker)
+			INSERT INTO projects (id, tenant_id, name, kind, description, marker, status)
+			VALUES ($1, $2, $3, $4, $5, $6, 'active')
+		`, projID, tid, strings.TrimSpace(req.Name), kind, desc, marker)
 		if err != nil {
 			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "insert project", err))
 			return
@@ -1584,6 +1636,8 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			ResourceID:   projID.String(),
 			Details: map[string]any{
 				"name":             strings.TrimSpace(req.Name),
+				"kind":             kind,
+				"description":      desc,
 				"canonical_remote": observability.SanitizeRemoteURL(canonRemote),
 				"workspace_path":   wsPath,
 			},
@@ -1593,6 +1647,8 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			"project_id":       projID,
 			"tenant_id":        tid,
 			"name":             strings.TrimSpace(req.Name),
+			"kind":             kind,
+			"description":      desc,
 			"marker":           marker,
 			"canonical_remote": canonRemote,
 			"workspace_path":   wsPath,
@@ -1600,8 +1656,9 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPatch:
 		var req struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID          string  `json:"id"`
+			Name        *string `json:"name"`
+			Description *string `json:"description"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "invalid json body"))
@@ -1612,22 +1669,39 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "invalid project id"))
 			return
 		}
-		newName := strings.TrimSpace(req.Name)
-		if newName == "" {
-			writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "project name is required"))
+		if req.Name == nil && req.Description == nil {
+			writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "provide name or description"))
 			return
+		}
+		var newName *string
+		if req.Name != nil {
+			trimmed := strings.TrimSpace(*req.Name)
+			if trimmed == "" {
+				writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "project name is required"))
+				return
+			}
+			newName = &trimmed
+		}
+		var newDesc *string
+		if req.Description != nil {
+			d, err := project.NormalizeDescription(*req.Description)
+			if err != nil {
+				writeJSONError(w, err)
+				return
+			}
+			newDesc = &d
 		}
 
 		tx, err := h.pool.Begin(ctx)
 		if err != nil {
-			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "begin rename project tx", err))
+			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "begin update project tx", err))
 			return
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 
 		var tid uuid.UUID
-		var oldName, status string
-		if err := tx.QueryRow(ctx, `SELECT tenant_id, name, status FROM projects WHERE id = $1 FOR UPDATE`, pid).Scan(&tid, &oldName, &status); err != nil {
+		var oldName, oldDesc, kind, status string
+		if err := tx.QueryRow(ctx, `SELECT tenant_id, name, description, kind, status FROM projects WHERE id = $1 FOR UPDATE`, pid).Scan(&tid, &oldName, &oldDesc, &kind, &status); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				writeJSONError(w, apperror.New(apperror.CodeInvalidArgument, "project not found"))
 				return
@@ -1639,21 +1713,29 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, err)
 			return
 		}
-		var dup bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE tenant_id = $1 AND name = $2 AND status = 'active' AND id <> $3)`, tid, newName, pid).Scan(&dup); err != nil {
-			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "check duplicate project name", err))
-			return
+		finalName := oldName
+		if newName != nil {
+			finalName = *newName
+			var dup bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND status = 'active' AND id <> $3)`, tid, finalName, pid).Scan(&dup); err != nil {
+				writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "check duplicate project name", err))
+				return
+			}
+			if dup {
+				writeJSON(w, http.StatusConflict, map[string]any{"code": "PROJECT_EXISTS", "message": "该租户下已有同名项目或主题空间，请换一个名称。"})
+				return
+			}
 		}
-		if dup {
-			writeJSON(w, http.StatusConflict, map[string]any{"code": "PROJECT_EXISTS", "message": "该租户下已有同名项目，请换一个名称。"})
-			return
+		finalDesc := oldDesc
+		if newDesc != nil {
+			finalDesc = *newDesc
 		}
-		if _, err := tx.Exec(ctx, `UPDATE projects SET name = $2 WHERE id = $1`, pid, newName); err != nil {
-			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "rename project", err))
+		if _, err := tx.Exec(ctx, `UPDATE projects SET name = $2, description = $3, updated_at = now() WHERE id = $1`, pid, finalName, finalDesc); err != nil {
+			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "update project", err))
 			return
 		}
 		if err := tx.Commit(ctx); err != nil {
-			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "commit rename project tx", err))
+			writeJSONError(w, apperror.Wrap(apperror.CodeInternalError, "commit update project tx", err))
 			return
 		}
 		h.recordAdminAudit(r, audit.Entry{
@@ -1662,9 +1744,9 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			Action:       "project.update",
 			ResourceType: "project",
 			ResourceID:   pid.String(),
-			Details:      map[string]any{"old_name": oldName, "name": newName},
+			Details:      map[string]any{"old_name": oldName, "name": finalName, "description": finalDesc, "kind": kind},
 		})
-		writeJSON(w, http.StatusOK, map[string]any{"id": pid, "tenant_id": tid, "name": newName, "status": status})
+		writeJSON(w, http.StatusOK, map[string]any{"id": pid, "tenant_id": tid, "name": finalName, "kind": kind, "description": finalDesc, "status": status})
 
 	case http.MethodDelete:
 		var req struct {
@@ -1711,6 +1793,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			{`DELETE FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE project_id = $1)`, "delete project memory_revisions"},
 			{`UPDATE memories SET source_memory_id = NULL WHERE source_memory_id IN (SELECT id FROM memories WHERE project_id = $1)`, "unlink project source_memory_id"},
 			{`DELETE FROM memories WHERE project_id = $1`, "delete project memories"},
+			{`DELETE FROM project_links WHERE source_project_id = $1 OR target_project_id = $1`, "delete project links"},
 			{`DELETE FROM project_repositories WHERE project_id = $1`, "delete project repositories"},
 			{`DELETE FROM project_members WHERE project_id = $1`, "delete project members"},
 			{`DELETE FROM projects WHERE id = $1`, "delete project"},

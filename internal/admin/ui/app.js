@@ -920,27 +920,41 @@
     });
   }
 
+  function projectKindLabel(kind) {
+    return kind === "space" ? t("主题空间") : t("代码项目");
+  }
+
   // renderProjectsTable leaves detailed repositories and permissions on the project detail page.
   function renderProjectsTable() {
     const q = ($("project-filter-q") ? $("project-filter-q").value : "").trim().toLowerCase();
     const tenantFilter = $("project-filter-tenant") ? $("project-filter-tenant").value : "";
+    const kindFilter = $("project-filter-kind") ? $("project-filter-kind").value : "";
     const filtered = state.projects.filter((project) => {
       if (tenantFilter && project.tenant_id !== tenantFilter) return false;
+      const pKind = project.kind || "repository";
+      if (kindFilter && pKind !== kindFilter) return false;
       if (!q) return true;
       const inName = (project.name || "").toLowerCase().includes(q);
+      const inDesc = (project.description || "").toLowerCase().includes(q);
       const inRepo = (project.repositories || []).some((r) => (r.canonical_remote || "").toLowerCase().includes(q));
-      return inName || inRepo;
+      return inName || inDesc || inRepo;
     });
     const emptyMsg = state.projects.length ? t("没有匹配的项目。") : t("尚无项目，请注册第一个项目。");
     $("projects-table").querySelector("tbody").innerHTML = filtered.map((project) => {
       const memCnt = typeof project.memories_count === "number" ? project.memories_count : 0;
       const lastAt = project.last_memory_at ? `<time title="${escapeHtml(formatDate(project.last_memory_at))}">${relativeTime(project.last_memory_at)}</time>` : `<span class="muted">—</span>`;
-      const meta = t`${(project.repositories || []).length} 仓库 · ${projectPrincipals(project).length} 成员`;
-      return `<tr class="clickable-row" data-project-id="${project.id}"><td><button type="button" class="text-button btn-open-project" data-id="${project.id}">${escapeHtml(project.name)}</button></td><td>${escapeHtml(project.tenant_name)}</td><td><strong>${memCnt}</strong></td><td class="date-cell">${lastAt}</td><td class="muted">${escapeHtml(meta)}</td><td><span class="badge ${project.status === "active" ? "success" : "danger"}">${statusLabel(project.status)}</span></td><td><div class="row-actions"><button type="button" class="secondary small btn-open-project-memories" data-id="${project.id}">${t("知识库")}</button><button type="button" class="secondary small btn-open-project" data-id="${project.id}">${t("管理")}</button></div></td></tr>`;
+      const isSpace = (project.kind || "repository") === "space";
+      const linkCnt = (project.links || []).length;
+      const meta = isSpace
+        ? t`${linkCnt} 关联 · ${projectPrincipals(project).length} 成员`
+        : t`${(project.repositories || []).length} 仓库 · ${linkCnt} 关联 · ${projectPrincipals(project).length} 成员`;
+      const kindBadge = `<span class="badge ${isSpace ? "info" : ""}" style="margin-left:6px;">${escapeHtml(projectKindLabel(project.kind))}</span>`;
+      const descSnippet = project.description ? `<div class="muted" style="font-size:12px;margin-top:2px;">${escapeHtml(project.description)}</div>` : "";
+      return `<tr class="clickable-row" data-project-id="${project.id}"><td><button type="button" class="text-button btn-open-project" data-id="${project.id}">${escapeHtml(project.name)}</button>${kindBadge}${descSnippet}</td><td>${escapeHtml(project.tenant_name)}</td><td><strong>${memCnt}</strong></td><td class="date-cell">${lastAt}</td><td class="muted">${escapeHtml(meta)}</td><td><span class="badge ${project.status === "active" ? "success" : "danger"}">${statusLabel(project.status)}</span></td><td><div class="row-actions"><button type="button" class="secondary small btn-open-project-memories" data-id="${project.id}">${t("知识库")}</button><button type="button" class="secondary small btn-open-project" data-id="${project.id}">${t("管理")}</button></div></td></tr>`;
     }).join("") || `<tr><td colspan="7" class="empty-state">${emptyMsg}</td></tr>`;
   }
 
-  // renderProjectDetail binds all repository and permission operations to the displayed project.
+  // renderProjectDetail binds all repository, link, and permission operations to the displayed project.
   function renderProjectDetail() {
     const project = state.projects.find((item) => item.id === state.selectedProject);
     if (!project) state.selectedProject = "";
@@ -952,18 +966,47 @@
       $("add-project-remote-form").reset();
       clearFormErrors($("add-project-remote-form"));
       clearFormErrors($("add-project-member-form"));
+      if ($("add-project-link-form")) {
+        $("add-project-link-form").reset();
+        clearFormErrors($("add-project-link-form"));
+      }
       $("add-project-remote-form").dataset.project = project.id;
     }
     const tenant = state.tenants.find((item) => item.id === project.tenant_id);
     const enabled = project.status === "active" && tenant && tenant.status === "active";
+    const isSpace = (project.kind || "repository") === "space";
     $("project-breadcrumb-name").textContent = project.name;
     $("project-detail-title").textContent = project.name;
     const memCountHint = typeof project.memories_count === "number" ? t` · ${project.memories_count} 条知识` : "";
     $("project-detail-context").textContent = t`所属租户：${project.tenant_name}` + memCountHint;
+    if ($("project-detail-kind")) {
+      $("project-detail-kind").textContent = projectKindLabel(project.kind);
+      $("project-detail-kind").className = "badge " + (isSpace ? "info" : "");
+    }
+    if ($("project-detail-description")) {
+      $("project-detail-description").textContent = project.description || "";
+      $("project-detail-description").classList.toggle("hidden", !project.description);
+    }
     $("project-detail-status").textContent = statusLabel(project.status);
     $("project-detail-status").className = "badge " + (project.status === "active" ? "success" : "danger");
-    $("project-identity").innerHTML = `<p>${t("项目 ID")} · ${identifier(project.id)}</p><p>${t("标记文件 UUID")} · ${project.marker ? identifier(project.marker) : t("未生成")}</p><p class="field-hint">${t("创建时间")} · ${formatDate(project.created_at)}</p>`;
+    $("project-identity").innerHTML = `<p>${t("类型")} · ${escapeHtml(projectKindLabel(project.kind))}</p><p>${t("项目 ID")} · ${identifier(project.id)}</p><p>${t("标记文件 UUID")} · ${project.marker ? identifier(project.marker) : t("未生成")}</p><p class="field-hint">${t("创建时间")} · ${formatDate(project.created_at)}</p>`;
+    if ($("project-remotes-card")) $("project-remotes-card").classList.toggle("hidden", isSpace);
     $("project-remotes-table").querySelector("tbody").innerHTML = (project.repositories || []).map((remote) => `<tr><td><code>${escapeHtml(remote.canonical_remote)}</code></td><td>${escapeHtml(remote.workspace_path || t("仓库根目录"))}</td><td><div class="row-actions" style="justify-content:flex-end;"><button type="button" class="secondary small btn-edit-remote" data-id="${remote.id}"${enabled ? "" : " disabled"}>${t("编辑")}</button><button type="button" class="danger-outline small btn-delete-remote" data-id="${remote.id}"${enabled ? "" : " disabled"}>${t("删除")}</button></div></td></tr>`).join("") || `<tr><td colspan="3" class="empty-state">${t("未关联仓库，通过标记文件识别")}</td></tr>`;
+
+    if ($("project-links-table")) {
+      const links = project.links || [];
+      $("project-links-table").querySelector("tbody").innerHTML = links.map((link) => `<tr><td><button type="button" class="text-button btn-open-project" data-id="${link.target_project_id}">${escapeHtml(link.target_project_name)}</button></td><td><span class="badge ${link.target_project_kind === "space" ? "info" : ""}">${escapeHtml(projectKindLabel(link.target_project_kind))}</span></td><td class="muted">${escapeHtml(link.relation_note || "—")}</td><td><div class="row-actions" style="justify-content:flex-end;"><button type="button" class="danger-outline small btn-delete-project-link" data-target="${link.target_project_id}"${enabled ? "" : " disabled"}>${t("移除")}</button></div></td></tr>`).join("") || `<tr><td colspan="4" class="empty-state">${t("尚无关联项目或主题空间。")}</td></tr>`;
+    }
+    if ($("pl-target")) {
+      const linkSelect = $("pl-target");
+      const prevTarget = linkSelect.dataset.project === project.id ? linkSelect.value : "";
+      linkSelect.dataset.project = project.id;
+      const candidates = state.projects.filter((item) => item.tenant_id === project.tenant_id && item.id !== project.id && item.status === "active");
+      linkSelect.innerHTML = candidates.map((item) => `<option value="${item.id}">${escapeHtml(item.name)}（${escapeHtml(projectKindLabel(item.kind))}）</option>`).join("") || `<option value="">${t("当前租户暂无可关联项")}</option>`;
+      if (candidates.some((item) => item.id === prevTarget)) linkSelect.value = prevTarget;
+      const linkForm = $("add-project-link-form");
+      if (linkForm) linkForm.querySelectorAll("input, select, button").forEach((el) => { el.disabled = !enabled || !candidates.length; });
+    }
     $("project-members-table").querySelector("tbody").innerHTML = projectPrincipals(project).map((person) => {
       const grant = (project.members || []).find((item) => item.principal_id === person.id);
       const role = grant ? grant.role : "none";
@@ -1509,6 +1552,10 @@
       t("   - 调用 `memory_create`、`memory_update`、`memory_delete` 或 `memory_promote` 写入时，在顶层参数 `agent_name` 中填写当前 Agent 名称，例如 `Codex`、`Claude Code` 或自定义 `review-agent`。这是自报信息，权限仍由 Token 决定；使用同一 `idempotency_key` 重试时保持 `agent_name` 一致。"),
       t("   - 遇到有长期价值的架构约定、环境配置、排障结论或跨项目规范时，调用 `memory_create` / `memory_update` 沉淀或更新记忆（更新需传 `expected_version` 与唯一 `idempotency_key`），**严禁写入密码、Token、私钥等敏感凭据**。"),
       t("   - 新增或修改用户的全局偏好时，写成置顶的全局记忆（`scope: global`、`is_pinned: true`），不要写回本文件。"),
+      t("4. **主题空间、跨项目视野与记忆整理**："),
+      t("   - 非代码仓库的零碎任务（网络拓扑、宿主机、运维排障、跨仓架构总览等）不要堆进 `global`：通过 `project_list` 或 `global_only` 模式返回的 `spaces` 找到对应主题空间，用 `memory_discover(project_name=...)` 进入（没有可调 `project_register(kind=\"space\")` 新建）。"),
+      t("   - 需要跨项目宏观视角时，在 `memory_query` 中传 `project_scope: \"related\"`（查关联项）或 `\"all_readable\"`（查全部可读项目与空间），并可直接调用 `memory_read` 跨项目读正文；写操作仍须先 `memory_discover` 切到目标空间。"),
+      t("   - 可按需调用 `project_update` 维护名称与说明、`project_link` 维护项目/空间关联、`memory_move` 在 `global`/项目/空间之间无损迁移归属。"),
     ].join("\n");
   }
 
@@ -1968,7 +2015,7 @@
     if (opener && opener.isConnected) opener.focus({ preventScroll: true });
   }
 
-  function openRenameModal({ title, desc, label, initialValue, onSubmitValue }) {
+  function openRenameModal({ title, desc, label, initialValue, allowEmpty, onSubmitValue }) {
     const modal = $("rename-modal");
     clearFormErrors($("rename-form"));
     $("rename-title").textContent = title;
@@ -1976,8 +2023,10 @@
     $("rename-desc").classList.toggle("hidden", !desc);
     $("rename-label").textContent = label;
     $("rename-input").value = initialValue || "";
+    $("rename-input").required = !allowEmpty;
     state.renameOpener = document.activeElement;
     state.renameTask = onSubmitValue;
+    state.renameAllowEmpty = !!allowEmpty;
     state.renameInitialValue = $("rename-input").value.trim();
     $("btn-rename-ok").disabled = true;
     modal.classList.remove("hidden");
@@ -2574,7 +2623,14 @@
     if (row) openProject(row.dataset.projectId);
   });
   if ($("project-filter-q")) $("project-filter-q").addEventListener("input", renderProjectsTable);
+  if ($("project-filter-kind")) $("project-filter-kind").addEventListener("change", renderProjectsTable);
   if ($("project-filter-tenant")) $("project-filter-tenant").addEventListener("change", renderProjectsTable);
+  function syncCreateProjectKindUI() {
+    if (!$("proj-kind") || !$("proj-repo-fields")) return;
+    const isSpace = $("proj-kind").value === "space";
+    $("proj-repo-fields").classList.toggle("hidden", isSpace);
+  }
+  if ($("proj-kind")) $("proj-kind").addEventListener("change", syncCreateProjectKindUI);
   if ($("btn-open-project-memories")) $("btn-open-project-memories").addEventListener("click", () => state.selectedProject && openProjectMemories(state.selectedProject));
   $("btn-project-list").addEventListener("click", () => openProject(""));
   $("btn-new-project").addEventListener("click", () => { $("project-forms-panel").classList.remove("hidden"); $("proj-name").focus(); });
@@ -2621,12 +2677,12 @@
   onSubmit("rename-form", async (e) => {
     e.preventDefault();
     const val = $("rename-input").value.trim();
-    if (!val) throw new FormError(t("名称不能为空。"), "rename-input");
+    if (!val && !state.renameAllowEmpty) throw new FormError(t("名称不能为空。"), "rename-input");
     if (state.renameTask) {
       await state.renameTask(val);
       closeRenameModal();
     }
-  }, () => !!$("rename-input").value.trim() && $("rename-input").value.trim() !== state.renameInitialValue);
+  }, () => (state.renameAllowEmpty || !!$("rename-input").value.trim()) && $("rename-input").value.trim() !== state.renameInitialValue);
   ["prin-mode", "prin-existing", "prin-role"].forEach((id) => $(id).addEventListener("change", updatePrincipalMode));
   $("member-role").addEventListener("change", () => { $("member-role-hint").textContent = tenantRoleHint($("member-role").value); });
 
@@ -2781,20 +2837,29 @@
 
   onSubmit("create-project-form", async (e) => {
     e.preventDefault();
+    const kind = $("proj-kind") ? $("proj-kind").value : "repository";
+    const isSpace = kind === "space";
     const res = await api("/api/admin/projects", {
       method: "POST",
       body: JSON.stringify({
         tenant_id: $("proj-tenant").value,
         name: $("proj-name").value,
-        remote_url: $("proj-remote").value,
-        workspace_path: $("proj-workspace").value,
-        with_marker: $("proj-with-marker").checked,
+        kind,
+        description: $("proj-description") ? $("proj-description").value.trim() : "",
+        remote_url: isSpace ? "" : $("proj-remote").value,
+        workspace_path: isSpace ? "" : $("proj-workspace").value,
+        with_marker: isSpace ? false : $("proj-with-marker").checked,
       }),
     });
     $("proj-name").value = "";
+    if ($("proj-description")) $("proj-description").value = "";
     $("proj-remote").value = "";
     $("proj-workspace").value = "";
-    showToast(t("项目注册成功"));
+    if ($("proj-kind")) {
+      $("proj-kind").value = "repository";
+      syncCreateProjectKindUI();
+    }
+    showToast(isSpace ? t("主题空间创建成功") : t("项目注册成功"));
     await refreshAllData();
     openProject(res.project_id);
   });
@@ -3146,7 +3211,69 @@
     });
   }
 
-  // Project rename/delete, remote edit/delete, and inline project member role updates.
+  // Project rename/description/delete, links, remote edit/delete, and inline project member role updates.
+  if ($("btn-edit-project-desc")) {
+    $("btn-edit-project-desc").addEventListener("click", () => {
+      const project = state.projects.find((p) => p.id === state.selectedProject);
+      if (!project) return;
+      openRenameModal({
+        title: t("编辑说明"),
+        desc: t`为「${project.name}」填写简短说明，帮助 Agent 快速理解该空间或项目的用途。`,
+        label: t("说明"),
+        initialValue: project.description || "",
+        allowEmpty: true,
+        onSubmitValue: async (newDesc) => {
+          await api("/api/admin/projects", { method: "PATCH", body: JSON.stringify({ id: project.id, description: newDesc }) });
+          showToast(t("说明已更新"));
+          await refreshAllData();
+        },
+      });
+    });
+  }
+  if ($("add-project-link-form")) {
+    onSubmit("add-project-link-form", async (e) => {
+      e.preventDefault();
+      const project = state.projects.find((p) => p.id === state.selectedProject);
+      const targetID = $("pl-target") ? $("pl-target").value : "";
+      if (!project || !targetID) throw new FormError(t("请选择要关联的目标项目或空间。"), "pl-target");
+      await api("/api/admin/projects/links", {
+        method: "POST",
+        body: JSON.stringify({
+          source_project_id: project.id,
+          target_project_id: targetID,
+          relation_note: $("pl-note") ? $("pl-note").value.trim() : "",
+          bidirectional: $("pl-bidirectional") ? $("pl-bidirectional").checked : false,
+        }),
+      });
+      if ($("pl-note")) $("pl-note").value = "";
+      if ($("pl-bidirectional")) $("pl-bidirectional").checked = false;
+      showToast(t("关联已保存"));
+      await refreshAllData();
+    });
+  }
+  if ($("project-links-table")) {
+    $("project-links-table").addEventListener("click", async (event) => {
+      const openBtn = event.target.closest(".btn-open-project");
+      if (openBtn) {
+        openProject(openBtn.dataset.id);
+        return;
+      }
+      const delBtn = event.target.closest(".btn-delete-project-link");
+      if (!delBtn) return;
+      const project = state.projects.find((p) => p.id === state.selectedProject);
+      if (!project) return;
+      try {
+        await api("/api/admin/projects/links", {
+          method: "DELETE",
+          body: JSON.stringify({ source_project_id: project.id, target_project_id: delBtn.dataset.target }),
+        });
+        showToast(t("关联已移除"));
+        await refreshAllData();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  }
   if ($("btn-rename-project")) {
     $("btn-rename-project").addEventListener("click", () => {
       const project = state.projects.find((p) => p.id === state.selectedProject);
@@ -5273,6 +5400,9 @@
     discover_global_recent_limit: 5,
     discover_pinned_limit: 10,
     index_summary_max_runes: 100,
+    discover_related_projects_limit: 10,
+    discover_related_pinned_limit: 3,
+    discover_global_spaces_limit: 20,
   };
 
   function readMemoryIndexDraft() {
@@ -5286,6 +5416,9 @@
       discover_global_recent_limit: parse("mi-global-recent-limit"),
       discover_pinned_limit: parse("mi-pinned-limit"),
       index_summary_max_runes: parse("mi-summary-max-runes"),
+      discover_related_projects_limit: parse("mi-related-projects-limit"),
+      discover_related_pinned_limit: parse("mi-related-pinned-limit"),
+      discover_global_spaces_limit: parse("mi-global-spaces-limit"),
     };
   }
 
@@ -5293,7 +5426,10 @@
     return Number.isInteger(d.discover_project_recent_limit) && d.discover_project_recent_limit >= 1 && d.discover_project_recent_limit <= 500 &&
       Number.isInteger(d.discover_global_recent_limit) && d.discover_global_recent_limit >= 1 && d.discover_global_recent_limit <= 200 &&
       Number.isInteger(d.discover_pinned_limit) && d.discover_pinned_limit >= 1 && d.discover_pinned_limit <= 100 &&
-      Number.isInteger(d.index_summary_max_runes) && d.index_summary_max_runes >= 0 && d.index_summary_max_runes <= 500;
+      Number.isInteger(d.index_summary_max_runes) && d.index_summary_max_runes >= 0 && d.index_summary_max_runes <= 500 &&
+      Number.isInteger(d.discover_related_projects_limit) && d.discover_related_projects_limit >= 0 && d.discover_related_projects_limit <= 50 &&
+      Number.isInteger(d.discover_related_pinned_limit) && d.discover_related_pinned_limit >= 0 && d.discover_related_pinned_limit <= 20 &&
+      Number.isInteger(d.discover_global_spaces_limit) && d.discover_global_spaces_limit >= 0 && d.discover_global_spaces_limit <= 100;
   }
 
   function isMemoryIndexDirty() {
@@ -5302,7 +5438,10 @@
     return String($("mi-project-recent-limit")?.value ?? "").trim() !== String(saved.discover_project_recent_limit) ||
       String($("mi-global-recent-limit")?.value ?? "").trim() !== String(saved.discover_global_recent_limit) ||
       String($("mi-pinned-limit")?.value ?? "").trim() !== String(saved.discover_pinned_limit) ||
-      String($("mi-summary-max-runes")?.value ?? "").trim() !== String(saved.index_summary_max_runes);
+      String($("mi-summary-max-runes")?.value ?? "").trim() !== String(saved.index_summary_max_runes) ||
+      String($("mi-related-projects-limit")?.value ?? "").trim() !== String(saved.discover_related_projects_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_projects_limit) ||
+      String($("mi-related-pinned-limit")?.value ?? "").trim() !== String(saved.discover_related_pinned_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_pinned_limit) ||
+      String($("mi-global-spaces-limit")?.value ?? "").trim() !== String(saved.discover_global_spaces_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_global_spaces_limit);
   }
 
   function canSaveMemoryIndexSettings() {
@@ -5325,12 +5464,18 @@
     $("mi-global-recent-limit").value = data.discover_global_recent_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_global_recent_limit;
     $("mi-pinned-limit").value = data.discover_pinned_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_pinned_limit;
     $("mi-summary-max-runes").value = data.index_summary_max_runes ?? DEFAULT_MEMORY_INDEX_SETTINGS.index_summary_max_runes;
+    if ($("mi-related-projects-limit")) $("mi-related-projects-limit").value = data.discover_related_projects_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_projects_limit;
+    if ($("mi-related-pinned-limit")) $("mi-related-pinned-limit").value = data.discover_related_pinned_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_pinned_limit;
+    if ($("mi-global-spaces-limit")) $("mi-global-spaces-limit").value = data.discover_global_spaces_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_global_spaces_limit;
     $("btn-mi-save").disabled = true;
 
     const customized = data.discover_project_recent_limit !== DEFAULT_MEMORY_INDEX_SETTINGS.discover_project_recent_limit ||
       data.discover_global_recent_limit !== DEFAULT_MEMORY_INDEX_SETTINGS.discover_global_recent_limit ||
       data.discover_pinned_limit !== DEFAULT_MEMORY_INDEX_SETTINGS.discover_pinned_limit ||
-      data.index_summary_max_runes !== DEFAULT_MEMORY_INDEX_SETTINGS.index_summary_max_runes;
+      data.index_summary_max_runes !== DEFAULT_MEMORY_INDEX_SETTINGS.index_summary_max_runes ||
+      (data.discover_related_projects_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_projects_limit) !== DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_projects_limit ||
+      (data.discover_related_pinned_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_pinned_limit) !== DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_pinned_limit ||
+      (data.discover_global_spaces_limit ?? DEFAULT_MEMORY_INDEX_SETTINGS.discover_global_spaces_limit) !== DEFAULT_MEMORY_INDEX_SETTINGS.discover_global_spaces_limit;
     const badge = $("mi-status-badge");
     if (badge) {
       badge.textContent = customized ? t("已自定义") : t("默认配置");
@@ -5366,6 +5511,9 @@
       $("mi-global-recent-limit").value = DEFAULT_MEMORY_INDEX_SETTINGS.discover_global_recent_limit;
       $("mi-pinned-limit").value = DEFAULT_MEMORY_INDEX_SETTINGS.discover_pinned_limit;
       $("mi-summary-max-runes").value = DEFAULT_MEMORY_INDEX_SETTINGS.index_summary_max_runes;
+      if ($("mi-related-projects-limit")) $("mi-related-projects-limit").value = DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_projects_limit;
+      if ($("mi-related-pinned-limit")) $("mi-related-pinned-limit").value = DEFAULT_MEMORY_INDEX_SETTINGS.discover_related_pinned_limit;
+      if ($("mi-global-spaces-limit")) $("mi-global-spaces-limit").value = DEFAULT_MEMORY_INDEX_SETTINGS.discover_global_spaces_limit;
       $("btn-mi-save").disabled = !canSaveMemoryIndexSettings();
     });
   }

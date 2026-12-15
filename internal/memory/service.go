@@ -141,12 +141,14 @@ func (s *Service) Discover(ctx context.Context, req DiscoverRequest) (*DiscoverR
 	var projRole string
 	mode := auth.ModeGlobalOnly
 
-	hasIdentityInput := strings.TrimSpace(req.ProjectMarker) != "" || len(req.Remotes) > 0
+	hasIdentityInput := strings.TrimSpace(req.ProjectID) != "" || strings.TrimSpace(req.ProjectName) != "" || strings.TrimSpace(req.ProjectMarker) != "" || len(req.Remotes) > 0
 	if !hasIdentityInput && (wsPath != "" || markerPath != "") && !req.AllowGlobalOnly {
-		return nil, apperror.New(apperror.CodeInvalidArgument, "cannot identify project from workspace_path or marker_path alone; provide remotes or project_marker, or set allow_global_only=true")
+		return nil, apperror.New(apperror.CodeInvalidArgument, "cannot identify project from workspace_path or marker_path alone; provide remotes, project_marker, project_name, or project_id, or set allow_global_only=true")
 	}
 	if hasIdentityInput {
 		proj, err := s.resolver.Resolve(ctx, p.TenantID, project.DiscoverInput{
+			ProjectID:       req.ProjectID,
+			ProjectName:     req.ProjectName,
 			ProjectMarker:   req.ProjectMarker,
 			MarkerPath:      req.MarkerPath,
 			Remotes:         req.Remotes,
@@ -160,7 +162,10 @@ func (s *Service) Discover(ctx context.Context, req DiscoverRequest) (*DiscoverR
 				mode = auth.ModeGlobalOnly
 			} else {
 				if appErr != nil && appErr.Code == apperror.CodeProjectNotRegistered {
-					return nil, appErr.WithDetails(map[string]any{"can_create_project": p.CanCreateProject})
+					return nil, appErr.WithDetails(map[string]any{
+						"can_create_project": p.CanCreateProject,
+						"hint":               "For a Git repository call project_register; for non-repository, ops, or troubleshooting tasks call project_list(kind='space') or register a space with project_register(kind='space').",
+					})
 				}
 				return nil, err
 			}
@@ -193,12 +198,9 @@ func (s *Service) Discover(ctx context.Context, req DiscoverRequest) (*DiscoverR
 		return nil, err
 	}
 
-	indexSettings := DefaultIndexSettings()
-	if auth.CanReadGlobal(p.TenantRole) || (mode == auth.ModeProject && projIDPtr != nil) {
-		indexSettings, err = s.GetIndexSettings(ctx)
-		if err != nil {
-			return nil, err
-		}
+	indexSettings, err := s.GetIndexSettings(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	globalIdx := ScopeIndex{Pinned: []IndexItem{}, CategoryStats: map[string]int{}, Recent: []IndexItem{}}
@@ -211,12 +213,27 @@ func (s *Service) Discover(ctx context.Context, req DiscoverRequest) (*DiscoverR
 	}
 
 	var projectIdx *ScopeIndex
+	var relatedProjects []RelatedProjectIndex
+	var availableSpaces *SpaceDirectorySummary
 	if mode == auth.ModeProject && projIDPtr != nil {
 		idx, err := s.buildScopeIndex(ctx, p.TenantID, "project", projIDPtr, indexSettings)
 		if err != nil {
 			return nil, err
 		}
 		projectIdx = &idx
+
+		relatedProjects, err = s.loadRelatedProjects(ctx, p.TenantID, p.PrincipalID, *projIDPtr, indexSettings)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		spaces, err := s.loadAvailableSpaces(ctx, p.TenantID, p.PrincipalID, indexSettings.DiscoverGlobalSpacesLimit)
+		if err != nil {
+			return nil, err
+		}
+		if spaces != nil && spaces.TotalCount > 0 {
+			availableSpaces = spaces
+		}
 	}
 
 	// A member with no readable scope receives a valid zero cursor, without tenant activity metadata.
@@ -244,9 +261,11 @@ func (s *Service) Discover(ctx context.Context, req DiscoverRequest) (*DiscoverR
 			CanWriteProject:    auth.CanWriteProject(projRole),
 			CanMaintainProject: false,
 		},
-		GlobalIndex:  globalIdx,
-		ProjectIndex: projectIdx,
-		LatestCursor: latestCursor,
+		GlobalIndex:     globalIdx,
+		ProjectIndex:    projectIdx,
+		RelatedProjects: relatedProjects,
+		Spaces:          availableSpaces,
+		LatestCursor:    latestCursor,
 	}, nil
 }
 
@@ -399,13 +418,27 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 		return nil, err
 	}
 
+	projectScope := strings.ToLower(strings.TrimSpace(req.ProjectScope))
+	if projectScope == "" {
+		projectScope = "current"
+	}
+	switch projectScope {
+	case "current", "related", "all_readable":
+	default:
+		return nil, apperror.New(apperror.CodeInvalidArgument, "project_scope must be 'current', 'related', or 'all_readable'")
+	}
+	if len(req.ProjectIDs) > 0 && projectScope != "current" {
+		return nil, apperror.New(apperror.CodeInvalidArgument, "project_ids cannot be combined with project_scope='related' or 'all_readable'")
+	}
+	explicitCrossProject := len(req.ProjectIDs) > 0 || projectScope == "all_readable"
+
 	scopes := req.Scopes
 	if len(scopes) == 0 {
 		// Default searches include only scopes the member can currently read.
 		if access.perms.CanReadGlobal {
 			scopes = append(scopes, "global")
 		}
-		if access.claims.Mode == auth.ModeProject && access.perms.CanReadProject {
+		if explicitCrossProject || (access.claims.Mode == auth.ModeProject && access.perms.CanReadProject) {
 			scopes = append(scopes, "project")
 		}
 		if len(scopes) == 0 {
@@ -423,12 +456,20 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 			}
 			includeGlobal = true
 		case "project":
-			if access.claims.Mode != auth.ModeProject || access.claims.ProjectID == nil || !access.perms.CanReadProject {
+			if !explicitCrossProject && (access.claims.Mode != auth.ModeProject || access.claims.ProjectID == nil || !access.perms.CanReadProject) {
 				return nil, apperror.New(apperror.CodeUnauthorized, "no permission to read project memory")
 			}
 			includeProject = true
 		default:
 			return nil, apperror.New(apperror.CodeInvalidArgument, "invalid scope in scopes")
+		}
+	}
+
+	var targetProjectIDs []uuid.UUID
+	if includeProject {
+		targetProjectIDs, err = s.resolveQueryProjectIDs(ctx, access, projectScope, req.ProjectIDs)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -466,6 +507,23 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 		qCur = parsedCur
 	}
 
+	// If querying only project scope and the caller has no readable projects in the selected set, return empty cleanly.
+	if !includeGlobal && len(targetProjectIDs) == 0 {
+		var latestCursor string
+		if access.perms.CanReadGlobal || access.perms.CanReadProject {
+			latestCursor, err = s.getLatestCursor(ctx, access.principal.TenantID, access.claims.ProjectID)
+		} else {
+			latestCursor, err = s.signer.SignCursor(access.principal.TenantID, access.claims.ProjectID, 0)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &QueryResponse{
+			Items:        []MemorySummary{},
+			LatestCursor: latestCursor,
+		}, nil
+	}
+
 	var (
 		args  []any
 		where []string
@@ -477,35 +535,35 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 
 	// Mandatory scope condition (Section 11)
 	tenantPlaceholder := addArg(access.principal.TenantID)
-	where = append(where, fmt.Sprintf("tenant_id = %s", tenantPlaceholder))
-	where = append(where, "deleted_at IS NULL")
+	where = append(where, fmt.Sprintf("m.tenant_id = %s", tenantPlaceholder))
+	where = append(where, "m.deleted_at IS NULL")
 
 	switch {
-	case includeGlobal && includeProject:
-		projPlaceholder := addArg(*access.claims.ProjectID)
-		where = append(where, fmt.Sprintf("(scope = 'global' OR (scope = 'project' AND project_id = %s))", projPlaceholder))
+	case includeGlobal && len(targetProjectIDs) > 0:
+		projPlaceholder := addArg(targetProjectIDs)
+		where = append(where, fmt.Sprintf("(m.scope = 'global' OR (m.scope = 'project' AND m.project_id = ANY(%s)))", projPlaceholder))
 	case includeGlobal:
-		where = append(where, "scope = 'global'")
-	case includeProject:
-		projPlaceholder := addArg(*access.claims.ProjectID)
-		where = append(where, fmt.Sprintf("(scope = 'project' AND project_id = %s)", projPlaceholder))
+		where = append(where, "m.scope = 'global'")
+	case len(targetProjectIDs) > 0:
+		projPlaceholder := addArg(targetProjectIDs)
+		where = append(where, fmt.Sprintf("(m.scope = 'project' AND m.project_id = ANY(%s))", projPlaceholder))
 	default:
 		return nil, apperror.New(apperror.CodeInvalidArgument, "at least one scope must be specified")
 	}
 
 	statusPlaceholder := addArg(statuses)
-	where = append(where, fmt.Sprintf("status = ANY(%s)", statusPlaceholder))
+	where = append(where, fmt.Sprintf("m.status = ANY(%s)", statusPlaceholder))
 
 	if len(req.Categories) > 0 {
 		catPlaceholder := addArg(req.Categories)
-		where = append(where, fmt.Sprintf("category = ANY(%s)", catPlaceholder))
+		where = append(where, fmt.Sprintf("m.category = ANY(%s)", catPlaceholder))
 	}
 	if len(req.Tags) > 0 {
 		tagPlaceholder := addArg(req.Tags)
-		where = append(where, fmt.Sprintf("tags @> %s", tagPlaceholder))
+		where = append(where, fmt.Sprintf("m.tags @> %s", tagPlaceholder))
 	}
 
-	orderBy := "is_pinned DESC, updated_at DESC, id ASC"
+	orderBy := "m.is_pinned DESC, m.updated_at DESC, m.id ASC"
 	sqlOffset := 0
 	if q == "" && qCur.IsPinned != nil && qCur.UpdatedAt != nil && qCur.ID != nil {
 		// Keyset pagination for empty-query listing to avoid OFFSET drift
@@ -513,9 +571,9 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 		pUpd := addArg(*qCur.UpdatedAt)
 		pID := addArg(*qCur.ID)
 		where = append(where, fmt.Sprintf(`(
-			(is_pinned = false AND %[1]s::boolean = true)
-			OR (is_pinned = %[1]s::boolean AND updated_at < %[2]s)
-			OR (is_pinned = %[1]s::boolean AND updated_at = %[2]s AND id > %[3]s)
+			(m.is_pinned = false AND %[1]s::boolean = true)
+			OR (m.is_pinned = %[1]s::boolean AND m.updated_at < %[2]s)
+			OR (m.is_pinned = %[1]s::boolean AND m.updated_at = %[2]s AND m.id > %[3]s)
 		)`, pPin, pUpd, pID))
 	} else {
 		sqlOffset = qCur.Offset
@@ -536,7 +594,7 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 				continue
 			}
 			tp := addArg("%" + escapeLike(tok) + "%")
-			tokenChecks = append(tokenChecks, fmt.Sprintf("(title ILIKE %s OR content_md ILIKE %s)", tp, tp))
+			tokenChecks = append(tokenChecks, fmt.Sprintf("(m.title ILIKE %s OR m.content_md ILIKE %s)", tp, tp))
 		}
 		allTokensExpr := "false"
 		if len(tokenChecks) > 0 {
@@ -546,41 +604,41 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 		if runeCount < 3 {
 			// Short keyword (< 3 Unicode chars): FTS + exact/prefix + ILIKE substring fallback (Section 11 Step 5)
 			where = append(where, fmt.Sprintf(`(
-				lower(title) = lower(%s)
-				OR title ILIKE %s
-				OR content_md ILIKE %s
-				OR fts_doc @@ websearch_to_tsquery('english', %s)
+				lower(m.title) = lower(%s)
+				OR m.title ILIKE %s
+				OR m.content_md ILIKE %s
+				OR m.fts_doc @@ websearch_to_tsquery('english', %s)
 				OR %s
 			)`, qPlaceholder, subPlaceholder, subPlaceholder, qPlaceholder, allTokensExpr))
 
 			orderBy = fmt.Sprintf(`(
-				(CASE WHEN lower(title) = lower(%[1]s) THEN 100.0 ELSE 0.0 END)
-				+ (CASE WHEN title ILIKE %[3]s THEN 50.0 ELSE 0.0 END)
-				+ (CASE WHEN title ILIKE %[2]s THEN 30.0 ELSE 0.0 END)
-				+ (CASE WHEN content_md ILIKE %[2]s THEN 10.0 ELSE 0.0 END)
-				+ coalesce(ts_rank_cd(fts_doc, websearch_to_tsquery('english', %[1]s)), 0.0) * 20.0
-			) DESC, is_pinned DESC, updated_at DESC, id ASC`, qPlaceholder, subPlaceholder, prefixPlaceholder)
+				(CASE WHEN lower(m.title) = lower(%[1]s) THEN 100.0 ELSE 0.0 END)
+				+ (CASE WHEN m.title ILIKE %[3]s THEN 50.0 ELSE 0.0 END)
+				+ (CASE WHEN m.title ILIKE %[2]s THEN 30.0 ELSE 0.0 END)
+				+ (CASE WHEN m.content_md ILIKE %[2]s THEN 10.0 ELSE 0.0 END)
+				+ coalesce(ts_rank_cd(m.fts_doc, websearch_to_tsquery('english', %[1]s)), 0.0) * 20.0
+			) DESC, m.is_pinned DESC, m.updated_at DESC, m.id ASC`, qPlaceholder, subPlaceholder, prefixPlaceholder)
 		} else {
 			// >= 3 Unicode chars: Title exact/prefix + FTS + pg_trgm similarity + ILIKE fallback (Section 11 Steps 1, 3, 4, 6)
 			where = append(where, fmt.Sprintf(`(
-				lower(title) = lower(%[1]s)
-				OR title ILIKE %[2]s
-				OR content_md ILIKE %[2]s
-				OR fts_doc @@ websearch_to_tsquery('english', %[1]s)
-				OR similarity(title, %[1]s) >= 0.15
-				OR word_similarity(%[1]s, content_md) >= 0.25
+				lower(m.title) = lower(%[1]s)
+				OR m.title ILIKE %[2]s
+				OR m.content_md ILIKE %[2]s
+				OR m.fts_doc @@ websearch_to_tsquery('english', %[1]s)
+				OR similarity(m.title, %[1]s) >= 0.15
+				OR word_similarity(%[1]s, m.content_md) >= 0.25
 				OR %[3]s
 			)`, qPlaceholder, subPlaceholder, allTokensExpr))
 
 			orderBy = fmt.Sprintf(`(
-				(CASE WHEN lower(title) = lower(%[1]s) THEN 100.0 ELSE 0.0 END)
-				+ (CASE WHEN title ILIKE %[3]s THEN 50.0 ELSE 0.0 END)
-				+ (CASE WHEN title ILIKE %[2]s THEN 25.0 ELSE 0.0 END)
-				+ (CASE WHEN content_md ILIKE %[2]s THEN 10.0 ELSE 0.0 END)
-				+ coalesce(ts_rank_cd(fts_doc, websearch_to_tsquery('english', %[1]s)), 0.0) * 20.0
-				+ similarity(title, %[1]s) * 30.0
-				+ word_similarity(%[1]s, content_md) * 15.0
-			) DESC, is_pinned DESC, updated_at DESC, id ASC`, qPlaceholder, subPlaceholder, prefixPlaceholder)
+				(CASE WHEN lower(m.title) = lower(%[1]s) THEN 100.0 ELSE 0.0 END)
+				+ (CASE WHEN m.title ILIKE %[3]s THEN 50.0 ELSE 0.0 END)
+				+ (CASE WHEN m.title ILIKE %[2]s THEN 25.0 ELSE 0.0 END)
+				+ (CASE WHEN m.content_md ILIKE %[2]s THEN 10.0 ELSE 0.0 END)
+				+ coalesce(ts_rank_cd(m.fts_doc, websearch_to_tsquery('english', %[1]s)), 0.0) * 20.0
+				+ similarity(m.title, %[1]s) * 30.0
+				+ word_similarity(%[1]s, m.content_md) * 15.0
+			) DESC, m.is_pinned DESC, m.updated_at DESC, m.id ASC`, qPlaceholder, subPlaceholder, prefixPlaceholder)
 		}
 	}
 
@@ -588,8 +646,10 @@ func (s *Service) Query(ctx context.Context, req QueryRequest) (*QueryResponse, 
 	offsetPlaceholder := addArg(sqlOffset)
 
 	sqlStr := fmt.Sprintf(`
-		SELECT id, scope, category, title, content_md, tags, is_pinned, status, version, updated_at
-		FROM memories
+		SELECT m.id, m.scope, m.project_id, COALESCE(p.name, ''), COALESCE(p.kind, ''),
+		       m.category, m.title, m.content_md, m.tags, m.is_pinned, m.status, m.version, m.updated_at
+		FROM memories m
+		LEFT JOIN projects p ON p.id = m.project_id
 		WHERE %s
 		ORDER BY %s
 		LIMIT %s OFFSET %s
@@ -658,8 +718,12 @@ func (s *Service) Read(ctx context.Context, req ReadRequest) (*ReadResponse, err
 		return nil, err
 	}
 
-	// Anti-probing check: if caller does not have read permission for this memory's scope/project, return MEMORY_NOT_FOUND
-	if !s.canReadMemory(access, detail) {
+	// Anti-probing check: allow reading any memory in the tenant for which caller has live read permission.
+	canRead, err := s.canReadMemoryAuthorized(ctx, s.pool, access, detail)
+	if err != nil {
+		return nil, err
+	}
+	if !canRead {
 		return nil, apperror.New(apperror.CodeMemoryNotFound, "memory not found")
 	}
 
@@ -682,6 +746,10 @@ func (s *Service) Read(ctx context.Context, req ReadRequest) (*ReadResponse, err
 		var snapDetail MemoryDetail
 		if err := json.Unmarshal(snapshotBytes, &snapDetail); err != nil {
 			return nil, apperror.Wrap(apperror.CodeInternalError, "unmarshal revision snapshot", err)
+		}
+		if snapDetail.ProjectName == "" && snapDetail.ProjectID != nil && detail.ProjectID != nil && *snapDetail.ProjectID == *detail.ProjectID {
+			snapDetail.ProjectName = detail.ProjectName
+			snapDetail.ProjectKind = detail.ProjectKind
 		}
 		latestCursor, err := s.getLatestCursor(ctx, access.principal.TenantID, access.claims.ProjectID)
 		if err != nil {
@@ -746,7 +814,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, reqID string) (
 		}
 	} else {
 		if access.claims.Mode != auth.ModeProject || access.claims.ProjectID == nil || !access.perms.CanWriteProject {
-			return nil, apperror.New(apperror.CodeUnauthorized, "project write permission required to create project memory")
+			return nil, apperror.New(apperror.CodeUnauthorized, "project write permission required to create project memory; call memory_discover with remotes, project_marker, project_name, or project_id to enter the target project or space first")
 		}
 		targetProjectID = access.claims.ProjectID
 	}
@@ -2099,24 +2167,181 @@ func (s *Service) canReadMemory(access *verifiedAccess, mem *MemoryDetail) bool 
 	return false
 }
 
+// canReadMemoryAuthorized checks live read permission for any memory in the tenant (including cross-project reads).
+func (s *Service) canReadMemoryAuthorized(ctx context.Context, q rowQuerier, access *verifiedAccess, mem *MemoryDetail) (bool, error) {
+	if mem.TenantID != access.principal.TenantID {
+		return false, nil
+	}
+	if mem.Scope == "global" {
+		return access.perms.CanReadGlobal, nil
+	}
+	if mem.Scope == "project" && mem.ProjectID != nil {
+		if access.claims.Mode == auth.ModeProject && access.claims.ProjectID != nil && *access.claims.ProjectID == *mem.ProjectID {
+			return access.perms.CanReadProject, nil
+		}
+		role, err := getProjectRoleInTx(ctx, q, access.principal.TenantID, *mem.ProjectID, access.principal.PrincipalID)
+		if err != nil {
+			return false, err
+		}
+		return auth.CanReadProject(role), nil
+	}
+	return false, nil
+}
+
+// resolveQueryProjectIDs computes the active, authorized project IDs to search for memory_query.
+func (s *Service) resolveQueryProjectIDs(ctx context.Context, access *verifiedAccess, projectScope string, rawIDs []string) ([]uuid.UUID, error) {
+	tenantID := access.principal.TenantID
+	principalID := access.principal.PrincipalID
+
+	if len(rawIDs) > 0 {
+		seen := make(map[uuid.UUID]bool, len(rawIDs))
+		parsed := make([]uuid.UUID, 0, len(rawIDs))
+		for _, raw := range rawIDs {
+			pid, err := uuid.Parse(strings.TrimSpace(raw))
+			if err != nil {
+				return nil, apperror.New(apperror.CodeInvalidArgument, "invalid project_id in project_ids")
+			}
+			if !seen[pid] {
+				seen[pid] = true
+				parsed = append(parsed, pid)
+			}
+		}
+		rows, err := s.pool.Query(ctx, `
+			SELECT p.id
+			FROM projects p
+			JOIN project_members pm ON pm.project_id = p.id
+			WHERE p.tenant_id = $1
+			  AND p.id = ANY($2)
+			  AND p.status = 'active'
+			  AND pm.principal_id = $3
+			  AND pm.role IN ('reader', 'writer')
+		`, tenantID, parsed, principalID)
+		if err != nil {
+			return nil, apperror.Wrap(apperror.CodeInternalError, "verify project_ids permissions", err)
+		}
+		defer rows.Close()
+		allowed := make([]uuid.UUID, 0, len(parsed))
+		for rows.Next() {
+			var pid uuid.UUID
+			if err := rows.Scan(&pid); err != nil {
+				return nil, apperror.Wrap(apperror.CodeInternalError, "scan authorized project_id", err)
+			}
+			allowed = append(allowed, pid)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, apperror.Wrap(apperror.CodeInternalError, "iterate authorized project_ids", err)
+		}
+		if len(allowed) != len(parsed) {
+			return nil, apperror.New(apperror.CodeUnauthorized, "no permission to read one or more requested projects")
+		}
+		return allowed, nil
+	}
+
+	switch projectScope {
+	case "current":
+		if access.claims.Mode != auth.ModeProject || access.claims.ProjectID == nil || !access.perms.CanReadProject {
+			return nil, apperror.New(apperror.CodeUnauthorized, "no permission to read project memory")
+		}
+		return []uuid.UUID{*access.claims.ProjectID}, nil
+
+	case "related":
+		if access.claims.Mode != auth.ModeProject || access.claims.ProjectID == nil || !access.perms.CanReadProject {
+			return nil, apperror.New(apperror.CodeUnauthorized, "project_scope='related' requires a discovered project context")
+		}
+		currentID := *access.claims.ProjectID
+		rows, err := s.pool.Query(ctx, `
+			SELECT tp.id
+			FROM project_links pl
+			JOIN projects tp ON tp.id = pl.target_project_id AND tp.tenant_id = pl.tenant_id
+			JOIN project_members tpm ON tpm.project_id = tp.id AND tpm.principal_id = $2
+			WHERE pl.tenant_id = $1
+			  AND pl.source_project_id = $3
+			  AND tp.status = 'active'
+			  AND tpm.role IN ('reader', 'writer')
+		`, tenantID, principalID, currentID)
+		if err != nil {
+			return nil, apperror.Wrap(apperror.CodeInternalError, "query related project_ids", err)
+		}
+		defer rows.Close()
+		ids := []uuid.UUID{currentID}
+		for rows.Next() {
+			var pid uuid.UUID
+			if err := rows.Scan(&pid); err != nil {
+				return nil, apperror.Wrap(apperror.CodeInternalError, "scan related project_id", err)
+			}
+			if pid != currentID {
+				ids = append(ids, pid)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, apperror.Wrap(apperror.CodeInternalError, "iterate related project_ids", err)
+		}
+		return ids, nil
+
+	case "all_readable":
+		rows, err := s.pool.Query(ctx, `
+			SELECT p.id
+			FROM projects p
+			JOIN project_members pm ON pm.project_id = p.id
+			WHERE p.tenant_id = $1
+			  AND p.status = 'active'
+			  AND pm.principal_id = $2
+			  AND pm.role IN ('reader', 'writer')
+		`, tenantID, principalID)
+		if err != nil {
+			return nil, apperror.Wrap(apperror.CodeInternalError, "query all readable project_ids", err)
+		}
+		defer rows.Close()
+		ids := make([]uuid.UUID, 0)
+		for rows.Next() {
+			var pid uuid.UUID
+			if err := rows.Scan(&pid); err != nil {
+				return nil, apperror.Wrap(apperror.CodeInternalError, "scan readable project_id", err)
+			}
+			ids = append(ids, pid)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, apperror.Wrap(apperror.CodeInternalError, "iterate readable project_ids", err)
+		}
+		return ids, nil
+
+	default:
+		return nil, apperror.New(apperror.CodeInvalidArgument, "invalid project_scope")
+	}
+}
+
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // loadMemoryByID reads content and both member and self-reported agent attribution.
 func (s *Service) loadMemoryByID(ctx context.Context, q rowQuerier, tenantID, memID uuid.UUID) (*MemoryDetail, error) {
+	return s.scanMemoryByID(ctx, q, tenantID, memID, false)
+}
+
+func (s *Service) loadMemoryByIDForUpdate(ctx context.Context, q rowQuerier, tenantID, memID uuid.UUID) (*MemoryDetail, error) {
+	return s.scanMemoryByID(ctx, q, tenantID, memID, true)
+}
+
+func (s *Service) scanMemoryByID(ctx context.Context, q rowQuerier, tenantID, memID uuid.UUID, forUpdate bool) (*MemoryDetail, error) {
 	var (
 		m        MemoryDetail
 		refsJSON []byte
 	)
+	lockClause := ""
+	if forUpdate {
+		lockClause = " FOR UPDATE OF m"
+	}
 	err := q.QueryRow(ctx, `
-		SELECT id, tenant_id, scope, project_id, category, title, content_md,
-		       tags, source_refs, is_pinned, status, version, source_memory_id,
-		       content_hash, created_by, updated_by, created_at, updated_at, deleted_at, created_agent, updated_agent
-		FROM memories
-		WHERE id = $1 AND tenant_id = $2
-	`, memID, tenantID).Scan(
-		&m.ID, &m.TenantID, &m.Scope, &m.ProjectID, &m.Category, &m.Title, &m.Content,
+		SELECT m.id, m.tenant_id, m.scope, m.project_id, COALESCE(p.name, ''), COALESCE(p.kind, ''),
+		       m.category, m.title, m.content_md,
+		       m.tags, m.source_refs, m.is_pinned, m.status, m.version, m.source_memory_id,
+		       m.content_hash, m.created_by, m.updated_by, m.created_at, m.updated_at, m.deleted_at, m.created_agent, m.updated_agent
+		FROM memories m
+		LEFT JOIN projects p ON p.id = m.project_id
+		WHERE m.id = $1 AND m.tenant_id = $2`+lockClause, memID, tenantID).Scan(
+		&m.ID, &m.TenantID, &m.Scope, &m.ProjectID, &m.ProjectName, &m.ProjectKind,
+		&m.Category, &m.Title, &m.Content,
 		&m.Tags, &refsJSON, &m.IsPinned, &m.Status, &m.Version, &m.SourceMemoryID,
 		&m.ContentHash, &m.CreatedBy, &m.UpdatedBy, &m.CreatedAt, &m.UpdatedAt, &m.DeletedAt, &m.CreatedAgent, &m.UpdatedAgent,
 	)
@@ -2420,6 +2645,9 @@ func scanMemorySummary(rows pgx.Rows, query string) (MemorySummary, error) {
 	err := rows.Scan(
 		&sum.ID,
 		&sum.Scope,
+		&sum.ProjectID,
+		&sum.ProjectName,
+		&sum.ProjectKind,
 		&sum.Category,
 		&sum.Title,
 		&content,
@@ -2772,8 +3000,15 @@ func decodeQueryCursor(s string) (queryCursor, error) {
 
 // authorizeCachedWrite prevents old idempotent responses from bypassing revoked scope permissions.
 func (s *Service) authorizeCachedWrite(ctx context.Context, tx pgx.Tx, access *verifiedAccess, tool string, raw []byte) error {
-	if tool == "project_register" {
+	switch tool {
+	case "project_register":
 		return authorizeCachedRegistration(ctx, tx, access.principal, raw)
+	case "project_update":
+		return authorizeCachedProjectUpdate(ctx, tx, access, raw)
+	case "project_link":
+		return authorizeCachedProjectLink(ctx, tx, access, raw)
+	case "memory_move":
+		return s.authorizeCachedMove(ctx, tx, access, raw)
 	}
 	var cached struct {
 		MemoryID uuid.UUID `json:"memory_id"`

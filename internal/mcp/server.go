@@ -248,6 +248,7 @@ func (s *Server) handleMCPPost(ctx context.Context, w http.ResponseWriter, r *ht
 				"name":    "engram-server",
 				"version": "1.0.0",
 			},
+			"instructions": serverInstructions,
 		}
 	case "ping":
 		resp.Result = map[string]any{}
@@ -409,10 +410,25 @@ func (s *Server) dispatchToolCall(ctx context.Context, principal auth.Principal,
 	)
 
 	switch toolName {
+	case "project_list":
+		var req memory.ListProjectsRequest
+		if err = memory.DecodeStrictJSON(rawArgs, &req); err == nil {
+			res, err = s.service.ListProjects(ctx, req)
+		}
 	case "project_register":
 		var req memory.RegisterProjectRequest
 		if err = memory.DecodeStrictJSON(rawArgs, &req); err == nil {
 			res, err = s.service.RegisterProject(ctx, req)
+		}
+	case "project_update":
+		var req memory.UpdateProjectRequest
+		if err = memory.DecodeStrictJSON(rawArgs, &req); err == nil {
+			res, err = s.service.UpdateProject(ctx, req)
+		}
+	case "project_link":
+		var req memory.LinkProjectRequest
+		if err = memory.DecodeStrictJSON(rawArgs, &req); err == nil {
+			res, err = s.service.LinkProject(ctx, req)
 		}
 	case "memory_discover":
 		var req memory.DiscoverRequest
@@ -453,6 +469,11 @@ func (s *Server) dispatchToolCall(ctx context.Context, principal auth.Principal,
 		var req memory.PromoteRequest
 		if err = memory.DecodeStrictJSON(rawArgs, &req); err == nil {
 			res, err = s.service.Promote(ctx, req, reqID)
+		}
+	case "memory_move":
+		var req memory.MoveMemoryRequest
+		if err = memory.DecodeStrictJSON(rawArgs, &req); err == nil {
+			res, err = s.service.Move(ctx, req, reqID)
 		}
 	default:
 		err = apperror.New(apperror.CodeInvalidArgument, "unknown tool: "+toolName)
@@ -505,7 +526,7 @@ func (s *Server) dispatchToolCall(ctx context.Context, principal auth.Principal,
 
 func isReadOnlyTool(toolName string) bool {
 	switch toolName {
-	case "memory_discover", "memory_query", "memory_read", "memory_changes":
+	case "project_list", "memory_discover", "memory_query", "memory_read", "memory_changes":
 		return true
 	default:
 		return false
@@ -550,7 +571,7 @@ func (s *Server) recordToolAudit(ctx context.Context, principal auth.Principal, 
 	}
 
 	switch toolName {
-	case "project_register":
+	case "project_list", "project_register", "project_update", "project_link":
 		entry.ResourceType = "project"
 		if argPeek.Name != "" {
 			entry.Details["project_name"] = argPeek.Name
@@ -562,7 +583,7 @@ func (s *Server) recordToolAudit(ctx context.Context, principal auth.Principal, 
 		if argPeek.Query != "" {
 			entry.Details["query"] = argPeek.Query
 		}
-	case "memory_read", "memory_create", "memory_update", "memory_delete", "memory_promote":
+	case "memory_read", "memory_create", "memory_update", "memory_delete", "memory_promote", "memory_move":
 		entry.ResourceType = "memory"
 		if argPeek.MemoryID != "" {
 			entry.ResourceID = argPeek.MemoryID
@@ -579,6 +600,11 @@ func (s *Server) recordToolAudit(ctx context.Context, principal auth.Principal, 
 	}
 
 	switch r := res.(type) {
+	case *memory.ListProjectsResponse:
+		if r != nil {
+			entry.Details["result_count"] = len(r.Items)
+			entry.Details["total_count"] = r.TotalCount
+		}
 	case *memory.DiscoverResponse:
 		if r != nil {
 			entry.Details["mode"] = r.Mode
@@ -587,6 +613,7 @@ func (s *Server) recordToolAudit(ctx context.Context, principal auth.Principal, 
 				entry.ProjectID = &pid
 				entry.ResourceID = pid.String()
 				entry.Details["project_name"] = r.Project.Name
+				entry.Details["project_kind"] = r.Project.Kind
 			}
 		}
 	case *memory.RegisterProjectResponse:
@@ -595,6 +622,25 @@ func (s *Server) recordToolAudit(ctx context.Context, principal auth.Principal, 
 			entry.ProjectID = &pid
 			entry.ResourceID = pid.String()
 			entry.Details["project_name"] = r.Project.Name
+			entry.Details["project_kind"] = r.Project.Kind
+		}
+	case *memory.UpdateProjectResponse:
+		if r != nil {
+			pid := r.Project.ID
+			entry.ProjectID = &pid
+			entry.ResourceID = pid.String()
+			entry.Details["project_name"] = r.Project.Name
+			entry.Details["project_kind"] = r.Project.Kind
+		}
+	case *memory.LinkProjectResponse:
+		if r != nil {
+			pid := r.SourceProjectID
+			entry.ProjectID = &pid
+			entry.ResourceID = pid.String()
+			entry.Details["action"] = r.Action
+			entry.Details["target_project_id"] = r.TargetProject.ID.String()
+			entry.Details["target_project_name"] = r.TargetProject.Name
+			entry.Details["bidirectional"] = r.Bidirectional
 		}
 	case *memory.QueryResponse:
 		if r != nil {
@@ -614,6 +660,18 @@ func (s *Server) recordToolAudit(ctx context.Context, principal auth.Principal, 
 			entry.ProjectID = r.Memory.ProjectID
 			entry.Details["scope"] = r.Memory.Scope
 			entry.Details["category"] = r.Memory.Category
+			entry.Details["version"] = r.Memory.Version
+			entry.Details["title"] = r.Memory.Title
+		}
+	case *memory.MoveMemoryResponse:
+		if r != nil {
+			entry.ResourceID = r.Memory.ID.String()
+			entry.ProjectID = r.Memory.ProjectID
+			entry.Details["previous_scope"] = r.PreviousScope
+			if r.PreviousProjectID != nil {
+				entry.Details["previous_project_id"] = r.PreviousProjectID.String()
+			}
+			entry.Details["scope"] = r.Memory.Scope
 			entry.Details["version"] = r.Memory.Version
 			entry.Details["title"] = r.Memory.Title
 		}
@@ -656,16 +714,27 @@ func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg 
 	})
 }
 
-// toolDefinitions publishes the supported memory and project registration schemas.
+// toolDefinitions publishes the supported memory, space, link, and project registration schemas.
 func toolDefinitions() []map[string]any {
 	return []map[string]any{
+		projectListDefinition(),
 		projectRegisterDefinition(),
+		projectUpdateDefinition(),
+		projectLinkDefinition(),
 		{
 			"name":        "memory_discover",
-			"description": "Resolve current repository/project identity and return project_context, permissions, scope indices (global_index and project_index with titles, tags, optional brief summaries, total_count, and truncated flag; limits are configurable in Admin System Settings—use memory_query when truncated=true), and latest_cursor. Pass Git remotes (e.g. git remote -v) and/or project_marker (.engram-project UUID) to identify a project, or set allow_global_only=true when outside a registered project.",
+			"description": "Resolve current repository project or explicit theme space identity and return project_context, permissions, scope indices (global_index and project_index with titles, tags, optional brief summaries, total_count, and truncated flag; limits are configurable in Admin System Settings—use memory_query when truncated=true), related_projects (lightweight pinned summaries of linked projects/spaces), spaces (in global_only mode, up to the configured limit of readable non-repository spaces), and latest_cursor. Pass Git remotes and/or project_marker for repos, project_name/project_id to enter a specific space or project directly, or allow_global_only=true outside a repo.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"project_id": map[string]any{
+						"type":        "string",
+						"description": "Explicit UUID of a registered project or space to enter directly (mutually exclusive with project_name, remotes, and project_marker).",
+					},
+					"project_name": map[string]any{
+						"type":        "string",
+						"description": "Explicit name of a registered project or theme space (case-insensitive) to enter directly (mutually exclusive with project_id, remotes, and project_marker).",
+					},
 					"project_marker": map[string]any{
 						"type":        "string",
 						"description": "UUID read from the nearest .engram-project file, if present.",
@@ -680,11 +749,11 @@ func toolDefinitions() []map[string]any {
 					},
 					"allow_global_only": map[string]any{
 						"type":        "boolean",
-						"description": "Set to true to allow global_only fallback (tenant global memories only) when no project identity is provided or the project is unregistered.",
+						"description": "Set to true to allow global_only fallback (tenant global memories plus a compact summary of readable spaces) when no project identity is provided or the project is unregistered.",
 					},
 					"remotes": map[string]any{
 						"type":        "array",
-						"description": "Git remotes of the current repository (e.g. origin). Required to identify a project unless project_marker is provided.",
+						"description": "Git remotes of the current repository (e.g. origin). Required to identify a repository project unless project_marker, project_id, or project_name is provided.",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
@@ -699,12 +768,14 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "memory_query",
-			"description": "Search or list memories across global and/or current project scopes (default limit 20, max 100; follow next_cursor to paginate).",
+			"description": "Search or list memories across global, current project/space, related linked projects/spaces (project_scope='related'), all readable projects/spaces (project_scope='all_readable'), or explicit project_ids (default limit 20, max 100; follow next_cursor to paginate). Each returned project memory includes project_id, project_name, and project_kind.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"project_context": map[string]any{"type": "string", "description": "Token returned by memory_discover."},
 					"scopes":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional scopes filter: 'global' and/or 'project'."},
+					"project_scope":   map[string]any{"type": "string", "enum": []string{"current", "related", "all_readable"}, "description": "Which project/space containers to search when 'project' scope is included: 'current' (default), 'related' (current + linked projects/spaces), or 'all_readable' (macroscopic search across all readable projects and spaces, also works in global_only mode)."},
+					"project_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional explicit list of readable project/space UUIDs to search (mutually exclusive with project_scope='related' or 'all_readable')."},
 					"query":           map[string]any{"type": "string", "description": "Search keywords (empty string lists memories by recency)."},
 					"categories":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional category filter."},
 					"tags":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional tag filter (matches items containing all specified tags)."},
@@ -717,7 +788,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "memory_read",
-			"description": "Read the full Markdown content and metadata of a specific memory (latest or historical version).",
+			"description": "Read the full Markdown content and metadata of a specific memory (latest or historical version). Supports cross-project reading for any memory in the tenant where the caller has live read access.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -730,11 +801,11 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "memory_create",
-			"description": "Create a new project or global memory entry with idempotency protection.",
+			"description": "Create a new project/space or global memory entry with idempotency protection. Strictly writes to global or the currently discovered project_context; call memory_discover(project_name=...) first to write to a different space.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"agent_name": map[string]any{"type": "string", "maxLength": 128, "description": "Optional self-reported agent name, e.g. Codex, Claude Code, or review-agent. Omit for unknown. Keep the same name on idempotent retries; this metadata never grants permissions."},
+					"agent_name":      map[string]any{"type": "string", "maxLength": 128, "description": "Optional self-reported agent name, e.g. Codex, Claude Code, or review-agent. Omit for unknown. Keep the same name on idempotent retries; this metadata never grants permissions."},
 					"project_context": map[string]any{"type": "string"},
 					"scope":           map[string]any{"type": "string", "enum": []string{"project", "global"}},
 					"category":        map[string]any{"type": "string"},
@@ -754,7 +825,7 @@ func toolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"agent_name": map[string]any{"type": "string", "maxLength": 128, "description": "Optional self-reported agent name, e.g. Codex, Claude Code, or review-agent. Omit for unknown. Keep the same name on idempotent retries; this metadata never grants permissions."},
+					"agent_name":       map[string]any{"type": "string", "maxLength": 128, "description": "Optional self-reported agent name, e.g. Codex, Claude Code, or review-agent. Omit for unknown. Keep the same name on idempotent retries; this metadata never grants permissions."},
 					"project_context":  map[string]any{"type": "string"},
 					"memory_id":        map[string]any{"type": "string"},
 					"expected_version": map[string]any{"type": "integer"},
@@ -770,7 +841,7 @@ func toolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"agent_name": map[string]any{"type": "string", "maxLength": 128, "description": "Optional self-reported agent name, e.g. Codex, Claude Code, or review-agent. Omit for unknown. Keep the same name on idempotent retries; this metadata never grants permissions."},
+					"agent_name":       map[string]any{"type": "string", "maxLength": 128, "description": "Optional self-reported agent name, e.g. Codex, Claude Code, or review-agent. Omit for unknown. Keep the same name on idempotent retries; this metadata never grants permissions."},
 					"project_context":  map[string]any{"type": "string"},
 					"memory_id":        map[string]any{"type": "string"},
 					"expected_version": map[string]any{"type": "integer"},
@@ -794,11 +865,11 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "memory_promote",
-			"description": "Promote a Project Memory to a Tenant Global Memory while retaining the original Project Memory.",
+			"description": "Promote a Project/Space Memory to a Tenant Global Memory while retaining the original copy (use memory_move instead if you want to transfer ownership without duplicating).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"agent_name": map[string]any{"type": "string", "maxLength": 128, "description": "Optional self-reported agent name, e.g. Codex, Claude Code, or review-agent. Omit for unknown. Keep the same name on idempotent retries; this metadata never grants permissions."},
+					"agent_name":       map[string]any{"type": "string", "maxLength": 128, "description": "Optional self-reported agent name, e.g. Codex, Claude Code, or review-agent. Omit for unknown. Keep the same name on idempotent retries; this metadata never grants permissions."},
 					"project_context":  map[string]any{"type": "string"},
 					"memory_id":        map[string]any{"type": "string"},
 					"expected_version": map[string]any{"type": "integer"},
@@ -811,5 +882,6 @@ func toolDefinitions() []map[string]any {
 				"required": []string{"project_context", "memory_id", "expected_version", "idempotency_key"},
 			},
 		},
+		memoryMoveDefinition(),
 	}
 }

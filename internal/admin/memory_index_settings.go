@@ -50,10 +50,13 @@ func (h *Handler) handleMemoryIndexSettings(w http.ResponseWriter, r *http.Reque
 			ResourceType: "settings",
 			ResourceID:   "memory_index",
 			Details: map[string]any{
-				"discover_pinned_limit":         updated.DiscoverPinnedLimit,
-				"discover_global_recent_limit":  updated.DiscoverGlobalRecentLimit,
-				"discover_project_recent_limit": updated.DiscoverProjectRecentLimit,
-				"index_summary_max_runes":       updated.IndexSummaryMaxRunes,
+				"discover_pinned_limit":           updated.DiscoverPinnedLimit,
+				"discover_global_recent_limit":    updated.DiscoverGlobalRecentLimit,
+				"discover_project_recent_limit":   updated.DiscoverProjectRecentLimit,
+				"index_summary_max_runes":         updated.IndexSummaryMaxRunes,
+				"discover_related_projects_limit": updated.DiscoverRelatedProjectsLimit,
+				"discover_related_pinned_limit":   updated.DiscoverRelatedPinnedLimit,
+				"discover_global_spaces_limit":    updated.DiscoverGlobalSpacesLimit,
 			},
 		})
 		writeJSON(w, http.StatusOK, updated)
