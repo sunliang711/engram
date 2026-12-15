@@ -3443,5 +3443,6 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 
 func writeJSONError(w http.ResponseWriter, err error) {
 	appErr := apperror.AsError(err, "admin_"+uuid.NewString())
+	apperror.SetRetryAfterHeader(w.Header(), appErr)
 	writeJSON(w, appErr.HTTPStatus(), appErr)
 }

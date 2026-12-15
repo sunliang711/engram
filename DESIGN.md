@@ -841,6 +841,8 @@ INTERNAL_ERROR
 
 所有错误响应包含 `request_id`。可重试错误需要明确返回 `retryable`，避免 Agent 对权限错误或参数错误进行无意义重试。
 
+写操作按成员做令牌桶限流（默认每分钟 120 次、突发 30 次，由 `write_rate_per_minute` 与 `write_burst` 配置），读操作不限流。超限返回 `RATE_LIMITED`，`details.retry_after_seconds` 给出下一次写入可被接受前需要等待的整秒数；以 HTTP 429 返回的响应同时带 `Retry-After` 头。客户端等待该秒数后用同一 `idempotency_key` 重试即可。
+
 ## 16. 标准数据流
 
 ```text

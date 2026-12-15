@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"math"
 	"sync"
 	"time"
 
@@ -77,8 +78,19 @@ func (rl *RateLimiter) AllowKey(key string) error {
 	}
 
 	if b.tokens < 1.0 {
-		return apperror.New(apperror.CodeRateLimited, "rate limit exceeded")
+		return apperror.New(apperror.CodeRateLimited, "rate limit exceeded").
+			WithRetryAfter(rl.secondsUntilToken(b.tokens))
 	}
 	b.tokens -= 1.0
 	return nil
+}
+
+// secondsUntilToken is how long a bucket holding tokens (< 1) waits for its next whole
+// token, rounded up so a client retrying after that many seconds is admitted.
+func (rl *RateLimiter) secondsUntilToken(tokens float64) int {
+	wait := int(math.Ceil((1.0 - tokens) / rl.ratePerSecond))
+	if wait < 1 {
+		return 1
+	}
+	return wait
 }

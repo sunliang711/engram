@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 )
 
 // Code represents a standard Engram Server error code.
@@ -62,6 +63,38 @@ func (e *Error) WithDetails(details map[string]any) *Error {
 	cp := *e
 	cp.Details = details
 	return &cp
+}
+
+// RetryAfterDetail is the details key that tells a client how many seconds to wait before
+// retrying, set on RATE_LIMITED errors.
+const RetryAfterDetail = "retry_after_seconds"
+
+// WithRetryAfter records how many whole seconds a client should wait before retrying.
+func (e *Error) WithRetryAfter(seconds int) *Error {
+	details := make(map[string]any, len(e.Details)+1)
+	for k, v := range e.Details {
+		details[k] = v
+	}
+	details[RetryAfterDetail] = seconds
+	return e.WithDetails(details)
+}
+
+// RetryAfter returns the wait recorded by WithRetryAfter, or 0 when the error carries none.
+func (e *Error) RetryAfter() int {
+	if seconds, ok := e.Details[RetryAfterDetail].(int); ok && seconds > 0 {
+		return seconds
+	}
+	return 0
+}
+
+// SetRetryAfterHeader sets the HTTP Retry-After header when the error carries a wait.
+func SetRetryAfterHeader(h http.Header, e *Error) {
+	if e == nil {
+		return
+	}
+	if seconds := e.RetryAfter(); seconds > 0 {
+		h.Set("Retry-After", strconv.Itoa(seconds))
+	}
 }
 
 // New constructs a standard Error with default retryability for the given Code.
