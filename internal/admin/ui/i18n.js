@@ -478,6 +478,8 @@
     "注册项目或调整权限": "Register project or update permissions",
     "注册项目 · 分配项目角色 · 添加仓库地址": "Register project · Assign roles · Add Git remote",
     "注册项目": "Register project",
+    "注册代码项目": "Register repository project",
+    "新建主题空间": "New theme space",
     "项目通过 Git 仓库地址或仓库里的": "Projects are identified by a Git remote URL or a ",
     "标记文件识别；没有仓库地址的项目请勾选生成标记文件。": " marker file. Generate a marker for projects without a Git remote.",
     "例如：project-a": "e.g. project-a",

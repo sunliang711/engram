@@ -2629,17 +2629,33 @@
   if ($("project-filter-q")) $("project-filter-q").addEventListener("input", renderProjectsTable);
   if ($("project-filter-kind")) $("project-filter-kind").addEventListener("change", renderProjectsTable);
   if ($("project-filter-tenant")) $("project-filter-tenant").addEventListener("change", renderProjectsTable);
+  // The create dialog serves both kinds; its title, submit label and repository fields follow the selected kind.
   function syncCreateProjectKindUI() {
     if (!$("proj-kind") || !$("proj-repo-fields")) return;
     const isSpace = $("proj-kind").value === "space";
     $("proj-repo-fields").classList.toggle("hidden", isSpace);
+    const label = isSpace ? t("新建主题空间") : t("注册代码项目");
+    $("register-project-title").textContent = label;
+    if ($("btn-submit-create-project")) $("btn-submit-create-project").textContent = label;
+  }
+  function openCreateProjectModal(kind, openerId) {
+    state.projectCreateOpener = openerId;
+    if ($("proj-kind")) $("proj-kind").value = kind;
+    syncCreateProjectKindUI();
+    $("project-forms-panel").classList.remove("hidden");
+    $("proj-name").focus();
+  }
+  function closeCreateProjectModal() {
+    $("project-forms-panel").classList.add("hidden");
+    ($(state.projectCreateOpener || "btn-new-project") || $("btn-new-project")).focus();
   }
   if ($("proj-kind")) $("proj-kind").addEventListener("change", syncCreateProjectKindUI);
   if ($("btn-open-project-memories")) $("btn-open-project-memories").addEventListener("click", () => state.selectedProject && openProjectMemories(state.selectedProject));
   $("btn-project-list").addEventListener("click", () => openProject(""));
-  $("btn-new-project").addEventListener("click", () => { $("project-forms-panel").classList.remove("hidden"); $("proj-name").focus(); });
-  $("btn-cancel-project").addEventListener("click", () => { $("project-forms-panel").classList.add("hidden"); $("btn-new-project").focus(); });
-  $("project-forms-panel").addEventListener("click", (event) => { if (event.target === $("project-forms-panel")) { $("project-forms-panel").classList.add("hidden"); $("btn-new-project").focus(); } });
+  $("btn-new-project").addEventListener("click", () => openCreateProjectModal("repository", "btn-new-project"));
+  if ($("btn-new-space")) $("btn-new-space").addEventListener("click", () => openCreateProjectModal("space", "btn-new-space"));
+  $("btn-cancel-project").addEventListener("click", closeCreateProjectModal);
+  $("project-forms-panel").addEventListener("click", (event) => { if (event.target === $("project-forms-panel")) closeCreateProjectModal(); });
   $("pm-principal").addEventListener("change", renderProjectRole);
   $("btn-close-client-config").addEventListener("click", () => closeClientGuides());
   $("client-config-modal").addEventListener("click", (event) => { if (event.target === $("client-config-modal")) closeClientGuides(); });
@@ -3519,7 +3535,7 @@
       else if (memCreateOpen) closeCreateMemoryModal();
       else if (tenantCreateOpen) { $("create-tenant-card").classList.add("hidden"); $("btn-new-tenant").focus(); }
       else if (memberCreateOpen) { $("tenant-forms-panel").classList.add("hidden"); $("btn-add-member").focus(); }
-      else if (projectCreateOpen) { $("project-forms-panel").classList.add("hidden"); $("btn-new-project").focus(); }
+      else if (projectCreateOpen) closeCreateProjectModal();
       else if (purgeOpen) closePurgeModal();
       else if (auditDetailOpen) $("audit-detail-modal").classList.add("hidden");
       else if (auditCleanupOpen) $("audit-cleanup-modal").classList.add("hidden");
